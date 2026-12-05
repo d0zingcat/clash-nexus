@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -629,8 +630,80 @@ func convertVless(p map[string]interface{}) string {
 	return strings.Join(parts, ", ")
 }
 
+// convertHysteria2 emits a native Hysteria2 server line, supported by
+// Quantumult X 1.9.0 build 965 and later (Gecko obfuscation needs build 969+,
+// but has no Clash equivalent so it is never emitted here).
 func convertHysteria2(p map[string]interface{}) string {
-	return "; [WARNING] Hysteria2 not natively supported in Quantumult X: " + clash.MapGetStr(p, "name", "")
+	name := clash.MapGetStr(p, "name", "")
+	server := clash.MapGetStr(p, "server", "")
+	port := clash.MapGetInt(p, "port", 0)
+	password := clash.MapGetStr(p, "password", "")
+	if password == "" {
+		password = clash.MapGetStr(p, "auth", "")
+	}
+	sni := clash.MapGetStr(p, "sni", "")
+	if sni == "" {
+		sni = clash.MapGetStr(p, "servername", "")
+	}
+	skipVerify := clash.MapGetBool(p, "skip-cert-verify", false)
+	udp := clash.MapGetBool(p, "udp", true)
+
+	parts := []string{fmt.Sprintf("hysteria2=%s:%d", server, port)}
+	if password != "" {
+		parts = append(parts, "password="+password)
+	}
+	if ports := strings.ReplaceAll(clash.MapGetStr(p, "ports", ""), " ", ""); ports != "" {
+		parts = append(parts, "port-hopping="+ports)
+		if interval := clash.MapGetInt(p, "hop-interval", 0); interval > 0 {
+			parts = append(parts, fmt.Sprintf("port-hopping-interval=%d", interval))
+		}
+	}
+	if strings.EqualFold(clash.MapGetStr(p, "obfs", ""), "salamander") {
+		if pw := clash.MapGetStr(p, "obfs-password", ""); pw != "" {
+			parts = append(parts, "salamander-password="+pw)
+		}
+	}
+	if mbps := parseBandwidthMbps(clash.MapGetStr(p, "down", "")); mbps > 0 {
+		parts = append(parts, fmt.Sprintf("download-bandwidth=%d", mbps))
+	}
+	if sni != "" {
+		parts = append(parts, "tls-host="+sni)
+	}
+	parts = append(parts, "tls-verification="+clash.BoolStr(!skipVerify))
+	parts = append(parts, "udp-relay="+clash.BoolStr(udp))
+	parts = append(parts, "tag="+name)
+	return strings.Join(parts, ", ")
+}
+
+var bandwidthRe = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$`)
+
+// parseBandwidthMbps converts values such as "100", "100 Mbps", "1 Gbps" or
+// "10 MBps" to whole Mbps. It returns 0 when the value cannot be parsed.
+func parseBandwidthMbps(v string) int {
+	m := bandwidthRe.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return 0
+	}
+	n, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0
+	}
+	switch m[2] {
+	case "", "mbps", "Mbps", "mb", "Mb", "M", "m":
+	case "kbps", "Kbps", "kb", "Kb", "K", "k":
+		n /= 1000
+	case "gbps", "Gbps", "gb", "Gb", "G", "g":
+		n *= 1000
+	case "MBps", "mBps":
+		n *= 8
+	case "KBps", "kBps":
+		n *= 8.0 / 1000
+	case "GBps", "gBps":
+		n *= 8000
+	default:
+		return 0
+	}
+	return int(n + 0.5)
 }
 
 func convertSocks5(p map[string]interface{}) string {

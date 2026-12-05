@@ -229,14 +229,18 @@ func TestConvertGeneralEmitsQUICDropOnlyForQUICBlockRule(t *testing.T) {
 	}
 }
 
-func TestConvertPrunesUnsupportedProxyFromPolicy(t *testing.T) {
+func TestConvertHysteria2Native(t *testing.T) {
 	config := map[string]interface{}{
 		"proxies": []interface{}{
-			map[string]interface{}{"name": "OK", "type": "ss", "server": "1.2.3.4", "port": 443, "cipher": "aes-128-gcm", "password": "pass"},
-			map[string]interface{}{"name": "HY2", "type": "hysteria2", "server": "5.6.7.8", "port": 443, "password": "pass"},
+			map[string]interface{}{
+				"name": "HY2", "type": "hysteria2", "server": "5.6.7.8", "port": 443,
+				"password": "pwd", "sni": "apple.com", "skip-cert-verify": true,
+				"ports": "20000-50000", "hop-interval": 30,
+				"obfs": "salamander", "obfs-password": "obfskey", "down": "100 Mbps",
+			},
 		},
 		"proxy-groups": []interface{}{
-			map[string]interface{}{"name": "PROXY", "type": "select", "proxies": []interface{}{"OK", "HY2"}},
+			map[string]interface{}{"name": "PROXY", "type": "select", "proxies": []interface{}{"HY2"}},
 		},
 	}
 
@@ -244,11 +248,48 @@ func TestConvertPrunesUnsupportedProxyFromPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Convert() error = %v", err)
 	}
-	if !strings.Contains(strings.Join(warnings, "\n"), "HY2") {
-		t.Fatalf("expected a warning about HY2, got %v", warnings)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
 	}
-	if strings.Contains(string(out), "static = PROXY, OK, HY2") {
-		t.Fatalf("policy should not reference unsupported HY2:\n%s", out)
+	want := "hysteria2=5.6.7.8:443, password=pwd, port-hopping=20000-50000, port-hopping-interval=30, " +
+		"salamander-password=obfskey, download-bandwidth=100, tls-host=apple.com, tls-verification=false, udp-relay=true, tag=HY2"
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("missing hysteria2 line:\nwant %s\ngot:\n%s", want, out)
+	}
+	if !strings.Contains(string(out), "static = PROXY, HY2") {
+		t.Fatalf("policy should keep HY2:\n%s", out)
+	}
+}
+
+func TestParseBandwidthMbps(t *testing.T) {
+	cases := map[string]int{"100": 100, "100 Mbps": 100, "1 Gbps": 1000, "10 MBps": 80, "abc": 0, "": 0}
+	for in, want := range cases {
+		if got := parseBandwidthMbps(in); got != want {
+			t.Errorf("parseBandwidthMbps(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestConvertPrunesUnsupportedProxyFromPolicy(t *testing.T) {
+	config := map[string]interface{}{
+		"proxies": []interface{}{
+			map[string]interface{}{"name": "OK", "type": "ss", "server": "1.2.3.4", "port": 443, "cipher": "aes-128-gcm", "password": "pass"},
+			map[string]interface{}{"name": "TU", "type": "tuic", "server": "5.6.7.8", "port": 443},
+		},
+		"proxy-groups": []interface{}{
+			map[string]interface{}{"name": "PROXY", "type": "select", "proxies": []interface{}{"OK", "TU"}},
+		},
+	}
+
+	out, warnings, err := New().Convert(config, nil)
+	if err != nil {
+		t.Fatalf("Convert() error = %v", err)
+	}
+	if !strings.Contains(strings.Join(warnings, "\n"), "TU") {
+		t.Fatalf("expected a warning about TU, got %v", warnings)
+	}
+	if strings.Contains(string(out), "static = PROXY, OK, TU") {
+		t.Fatalf("policy should not reference unsupported TU:\n%s", out)
 	}
 	if !strings.Contains(string(out), "static = PROXY, OK") {
 		t.Fatalf("policy should keep OK:\n%s", out)
