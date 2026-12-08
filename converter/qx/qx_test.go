@@ -270,6 +270,37 @@ func TestParseBandwidthMbps(t *testing.T) {
 	}
 }
 
+func TestConvertHysteria2PreservesCertificatePin(t *testing.T) {
+	proxy := map[string]interface{}{
+		"name": "Pinned", "type": "hysteria2", "server": "example.com", "port": 443,
+		"password": "auth-secret", "skip-cert-verify": true,
+		"fingerprint": strings.TrimSuffix(strings.Repeat("AB:", 32), ":"),
+	}
+	out, warnings, available := convertServerLocal([]map[string]interface{}{proxy})
+	want := "tls-cert-sha256=" + strings.Repeat("ab", 32) + ", tls-verification=true"
+	if !strings.Contains(out, want) || len(warnings) != 0 || !available["Pinned"] {
+		t.Fatalf("expected usable pinned server with verification enabled, got %q and %v", out, warnings)
+	}
+	proxy["fingerprint"] = "not-a-pin"
+	out, warnings, available = convertServerLocal([]map[string]interface{}{proxy})
+	if strings.Contains(out, "\nhysteria2=") || len(warnings) != 1 || available["Pinned"] {
+		t.Fatalf("expected a warning for the malformed pin, got %q and %v", out, warnings)
+	}
+}
+
+func TestConvertSkipsHysteria2WithMissingObfuscationPassword(t *testing.T) {
+	proxies := []map[string]interface{}{
+		{"name": "HY2", "type": "hysteria2", "server": "example.com", "port": 443, "password": "auth-secret", "obfs": "salamander"},
+	}
+	out, warnings, available := convertServerLocal(proxies)
+	if available["HY2"] || strings.Contains(out, "\nhysteria2=") {
+		t.Fatalf("unusable HY2 should not be emitted as a server:\n%s", out)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "salamander password") || strings.Contains(warnings[0], "auth-secret") {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+}
+
 func TestConvertPrunesUnsupportedProxyFromPolicy(t *testing.T) {
 	config := map[string]interface{}{
 		"proxies": []interface{}{
