@@ -3,6 +3,8 @@ package qx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"regexp"
@@ -630,16 +632,32 @@ func convertVless(p map[string]interface{}) string {
 	return strings.Join(parts, ", ")
 }
 
-// convertHysteria2 emits a native Hysteria2 server line, supported by
-// Quantumult X 1.9.0 build 965 and later (Gecko obfuscation needs build 969+,
-// but has no Clash equivalent so it is never emitted here).
+// convertHysteria2 emits a native server line for Quantumult X build 965+
+// (build 969+ for Gecko obfuscation).
 func convertHysteria2(p map[string]interface{}) string {
 	name := clash.MapGetStr(p, "name", "")
+	warn := func(reason string) string {
+		return fmt.Sprintf("; [WARNING] Hysteria2 %q: %s", name, reason)
+	}
 	server := clash.MapGetStr(p, "server", "")
-	port := clash.MapGetInt(p, "port", 0)
+	ports := strings.ReplaceAll(clash.MapGetStr(p, "ports", ""), " ", "")
+	port, _ := strconv.Atoi(clash.MapGetStr(p, "port", ""))
+	if port == 0 && ports != "" {
+		firstPort := ports
+		if end := strings.IndexAny(ports, ",-"); end >= 0 {
+			firstPort = ports[:end]
+		}
+		port, _ = strconv.Atoi(firstPort)
+	}
+	if server == "" || port < 1 || port > 65535 {
+		return warn("missing server or invalid port")
+	}
 	password := clash.MapGetStr(p, "password", "")
 	if password == "" {
 		password = clash.MapGetStr(p, "auth", "")
+	}
+	if !validHysteria2Credential(password) {
+		return warn("missing or unsupported authentication password")
 	}
 	sni := clash.MapGetStr(p, "sni", "")
 	if sni == "" {
@@ -648,20 +666,31 @@ func convertHysteria2(p map[string]interface{}) string {
 	skipVerify := clash.MapGetBool(p, "skip-cert-verify", false)
 	udp := clash.MapGetBool(p, "udp", true)
 
-	parts := []string{fmt.Sprintf("hysteria2=%s:%d", server, port)}
-	if password != "" {
-		parts = append(parts, "password="+password)
-	}
-	if ports := strings.ReplaceAll(clash.MapGetStr(p, "ports", ""), " ", ""); ports != "" {
+	address := net.JoinHostPort(strings.Trim(server, "[]"), strconv.Itoa(port))
+	parts := []string{"hysteria2=" + address, "password=" + password}
+	if ports != "" {
 		parts = append(parts, "port-hopping="+ports)
-		if interval := clash.MapGetInt(p, "hop-interval", 0); interval > 0 {
-			parts = append(parts, fmt.Sprintf("port-hopping-interval=%d", interval))
+		if value := clash.MapGetStr(p, "hop-interval", ""); value != "" && value != "0" {
+			interval, err := strconv.Atoi(value)
+			if err != nil || interval < 5 || interval > 3600 {
+				return warn("Quantumult X requires a fixed port hopping interval of 5–3600 seconds")
+			}
+			parts = append(parts, "port-hopping-interval="+strconv.Itoa(interval))
 		}
 	}
-	if strings.EqualFold(clash.MapGetStr(p, "obfs", ""), "salamander") {
-		if pw := clash.MapGetStr(p, "obfs-password", ""); pw != "" {
-			parts = append(parts, "salamander-password="+pw)
+	switch mode := strings.ToLower(clash.MapGetStr(p, "obfs", "")); mode {
+	case "", "none", "plain":
+	case "salamander", "gecko":
+		key := clash.MapGetStr(p, "obfs-password", "")
+		if len(key) < 4 || !validHysteria2Credential(key) {
+			return warn("missing or unsupported " + mode + " password")
 		}
+		if mode == "gecko" && (clash.MapGetInt(p, "obfs-min-packet-size", 0) != 0 || clash.MapGetInt(p, "obfs-max-packet-size", 0) != 0) {
+			return warn("Quantumult X cannot preserve custom Gecko packet sizes")
+		}
+		parts = append(parts, mode+"-password="+key)
+	default:
+		return warn("unsupported obfuscation mode")
 	}
 	if mbps := parseBandwidthMbps(clash.MapGetStr(p, "down", "")); mbps > 0 {
 		parts = append(parts, fmt.Sprintf("download-bandwidth=%d", mbps))
@@ -669,10 +698,25 @@ func convertHysteria2(p map[string]interface{}) string {
 	if sni != "" {
 		parts = append(parts, "tls-host="+sni)
 	}
+	if fingerprint := clash.MapGetStr(p, "fingerprint", ""); fingerprint != "" {
+		fingerprint = strings.ReplaceAll(strings.TrimSpace(fingerprint), ":", "")
+		pin, err := hex.DecodeString(fingerprint)
+		if err != nil || len(pin) != sha256.Size {
+			return warn("invalid SHA-256 certificate fingerprint")
+		}
+		// Quantumult X checks the leaf certificate when a certificate pin
+		// is set. Keep verification enabled so it actually checks the pin.
+		parts = append(parts, "tls-cert-sha256="+hex.EncodeToString(pin))
+		skipVerify = false
+	}
 	parts = append(parts, "tls-verification="+clash.BoolStr(!skipVerify))
 	parts = append(parts, "udp-relay="+clash.BoolStr(udp))
 	parts = append(parts, "tag="+name)
 	return strings.Join(parts, ", ")
+}
+
+func validHysteria2Credential(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value && !strings.ContainsAny(value, ",;\r\n")
 }
 
 var bandwidthRe = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$`)
@@ -801,9 +845,11 @@ func convertServerLocal(proxies []map[string]interface{}) (string, []string, map
 		}
 		line := conv(p)
 		lines = append(lines, line)
-		// Converters may emit a warning comment instead of a server definition
-		// (for example Hysteria2, which Quantumult X cannot express).
+		// A warning comment does not define a server that a policy can use.
 		trimmed := strings.TrimSpace(line)
+		if warning, ok := strings.CutPrefix(trimmed, "; [WARNING] "); ok {
+			warnings = append(warnings, warning)
+		}
 		if !strings.HasPrefix(trimmed, ";") && !strings.HasPrefix(trimmed, "#") {
 			if name := clash.MapGetStr(p, "name", ""); name != "" {
 				available[name] = true

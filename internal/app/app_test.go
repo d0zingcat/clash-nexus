@@ -94,6 +94,54 @@ func TestConvertLoonBytesToClash(t *testing.T) {
 	}
 }
 
+func TestConvertLoonHysteria2ToQX(t *testing.T) {
+	const input = `[Proxy]
+HY2 = Hysteria2,example.com,443,"auth=secret",sni=hy2.example.com,skip-cert-verify=true,salamander-password=mixed-secret,server-ports="443,20000:20100",hop-interval=30,download-bandwidth=100,udp=false
+[Proxy Group]
+Choose = select, HY2
+[Rule]
+FINAL,Choose
+`
+	result, err := NewService().ConvertBytesFrom("loon", "qx", []byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) > 0 {
+		t.Fatalf("unexpected warnings: %v", result.Warnings)
+	}
+	want := "hysteria2=example.com:443, password=auth=secret, port-hopping=443,20000-20100, port-hopping-interval=30, salamander-password=mixed-secret, download-bandwidth=100, tls-host=hy2.example.com, tls-verification=false, udp-relay=false, tag=HY2"
+	for _, line := range []string{want, "static = Choose, HY2"} {
+		if !strings.Contains(string(result.Content), line+"\n") {
+			t.Errorf("missing line %q in:\n%s", line, result.Content)
+		}
+	}
+}
+
+func TestConvertClashGeckoHysteria2ToQX(t *testing.T) {
+	const input = `
+proxies:
+  - name: HY2
+    type: hysteria2
+    server: "2001:db8::1"
+    ports: "20000-20100, 443"
+    hop-interval: "30"
+    password: auth-secret
+    obfs: gecko
+    obfs-password: mixed-secret
+`
+	result, err := NewService().ConvertBytes("qx", []byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) > 0 {
+		t.Fatalf("unexpected warnings: %v", result.Warnings)
+	}
+	want := "hysteria2=[2001:db8::1]:20000, password=auth-secret, port-hopping=20000-20100,443, port-hopping-interval=30, gecko-password=mixed-secret, tls-verification=true, udp-relay=true, tag=HY2"
+	if !strings.Contains(string(result.Content), want+"\n") {
+		t.Fatalf("missing line %q in:\n%s", want, result.Content)
+	}
+}
+
 type appMockFetcher struct {
 	data []byte
 }

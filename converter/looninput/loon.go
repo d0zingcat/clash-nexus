@@ -4,6 +4,7 @@ package looninput
 
 import (
 	"bufio"
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
@@ -86,20 +87,36 @@ func unsupportedParameters(line, section string) []string {
 		return nil
 	}
 	known := map[string]bool{}
+	var parts []string
 	switch section {
 	case "Proxy":
 		for _, key := range []string{"password", "uuid", "sni", "servername", "skip-cert-verify", "over-tls", "tls", "encrypt-method", "method", "alterId", "transport", "path", "host", "flow", "public-key", "short-id"} {
 			known[key] = true
 		}
+		proxyParts := splitProxy(value)
+		if len(proxyParts) < 3 {
+			return nil
+		}
+		parts = proxyParts[3:]
+		if strings.EqualFold(proxyParts[0], "hysteria2") {
+			for _, key := range []string{"salamander-password", "gecko-password", "gecko-password-base64", "server-ports", "hop-interval", "download-bandwidth", "udp"} {
+				known[key] = true
+			}
+			if len(parts) > 0 && isPositionalPassword(parts[0]) {
+				parts = parts[1:]
+			}
+		}
 	case "Proxy Group":
+		parts = split(value)
 		for _, key := range []string{"url", "interval", "tolerance"} {
 			known[key] = true
 		}
 	case "Remote Rule":
+		parts = split(value)
 		known["tag"], known["policy"] = true, true
 	}
 	var warnings []string
-	for _, part := range split(value) {
+	for _, part := range parts {
 		key, _, isParameter := strings.Cut(part, "=")
 		if isParameter && !known[strings.TrimSpace(key)] {
 			warnings = append(warnings, fmt.Sprintf("[%s] unsupported parameter: %s", section, strings.TrimSpace(key)))
@@ -113,7 +130,7 @@ func parseProxy(line string) (map[string]interface{}, error) {
 	if !ok {
 		return nil, fmt.Errorf("expected name = proxy")
 	}
-	parts := split(value)
+	parts := splitProxy(value)
 	if len(parts) < 3 {
 		return nil, fmt.Errorf("proxy needs type, server, and port")
 	}
@@ -140,10 +157,49 @@ func parseProxy(line string) (map[string]interface{}, error) {
 	if len(parts) > 3 && typ == "trojan" && !strings.Contains(parts[3], "=") {
 		p["password"] = strings.Trim(parts[3], "\"")
 	}
-	for _, part := range parts[3:] {
+	options := parts[3:]
+	if typ == "hysteria2" && len(options) > 0 && isPositionalPassword(options[0]) {
+		p["password"] = strings.Trim(options[0], "\"")
+		options = options[1:]
+	}
+	for _, part := range options {
 		if k, v, ok := strings.Cut(part, "="); ok {
 			k = strings.TrimSpace(k)
 			v = strings.Trim(strings.TrimSpace(v), "\"")
+			if typ == "hysteria2" {
+				switch k {
+				case "salamander-password", "gecko-password", "gecko-password-base64":
+					if p["obfs"] != nil {
+						return nil, fmt.Errorf("multiple Hysteria2 obfuscation passwords")
+					}
+					mode, _, _ := strings.Cut(k, "-")
+					if k == "gecko-password-base64" {
+						password, err := base64.StdEncoding.DecodeString(v)
+						if err != nil {
+							return nil, fmt.Errorf("invalid Hysteria2 Gecko Base64 password")
+						}
+						v = string(password)
+					}
+					p["obfs"], p["obfs-password"] = mode, v
+					continue
+				case "server-ports":
+					p["ports"] = strings.ReplaceAll(v, ":", "-")
+					continue
+				case "hop-interval":
+					if interval, err := strconv.Atoi(v); err == nil {
+						p[k] = interval
+					} else {
+						p[k] = v
+					}
+					continue
+				case "download-bandwidth":
+					p["down"] = v
+					continue
+				case "udp":
+					p[k] = strings.EqualFold(v, "true")
+					continue
+				}
+			}
 			switch k {
 			case "password":
 				p["password"] = v
@@ -192,6 +248,35 @@ func parseProxy(line string) (map[string]interface{}, error) {
 		}
 	}
 	return p, nil
+}
+
+func isPositionalPassword(value string) bool {
+	return strings.HasPrefix(value, "\"") || !strings.Contains(value, "=")
+}
+
+func splitProxy(s string) []string {
+	var parts []string
+	start := 0
+	quoted := false
+	escaped := false
+	for i, ch := range s {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch ch {
+		case '\\':
+			escaped = quoted
+		case '"':
+			quoted = !quoted
+		case ',':
+			if !quoted {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	return append(parts, strings.TrimSpace(s[start:]))
 }
 func parseGroup(line string) (map[string]interface{}, error) {
 	name, value, ok := strings.Cut(line, "=")
