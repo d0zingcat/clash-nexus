@@ -2,6 +2,7 @@
 package web
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/convert", s.convertJSON)
 	mux.HandleFunc("POST /api/convert/file", s.convertFile)
 	mux.HandleFunc("GET /api/subscribe", s.subscribe)
+	mux.HandleFunc("GET /api/subscribe/nodes", s.subscribeNodes)
+	mux.HandleFunc("GET /api/subscribe/rules", s.subscribeRules)
+	mux.HandleFunc("POST /api/convert/subscription", s.convertSubscription)
+	mux.HandleFunc("GET /api/subscribe/subscription", s.subscribeSubscription)
 	mux.Handle("GET /static/", http.FileServer(http.FS(staticFS)))
 	return mux
 }
@@ -90,6 +95,9 @@ type convertRequest struct {
 	Target               string `json:"target"`
 	YAML                 string `json:"yaml"`
 	URL                  string `json:"url"`
+	BaseYAML             string `json:"baseYaml"`
+	Part                 string `json:"part"`
+	Policy               string `json:"policy"`
 	QXFinalProxyChain    bool   `json:"qxFinalProxyChain"`
 	ExpandProxyProviders bool   `json:"expandProxyProviders"`
 }
@@ -109,7 +117,7 @@ func (s *Server) convertJSON(w http.ResponseWriter, r *http.Request) {
 		writeAppError(w, err)
 		return
 	}
-	s.writeConversion(w, req.Source, req.Target, data, optionsFromRequest(req))
+	s.writeConversionPart(w, req.Source, req.Target, req.Part, req.Policy, data, optionsFromRequest(req))
 }
 
 func (s *Server) convertFile(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +131,24 @@ func (s *Server) convertFile(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(r.FormValue("target"))
 	source := strings.TrimSpace(r.FormValue("source"))
 	options := optionsFromValues(r.Form)
+	if baseText := strings.TrimSpace(r.FormValue("baseYaml")); baseText != "" {
+		options.EgernBase = []byte(r.FormValue("baseYaml"))
+	}
+	if baseFile, _, err := r.FormFile("base"); err == nil {
+		defer baseFile.Close()
+		baseData, err := io.ReadAll(io.LimitReader(baseFile, maxInputBytes+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "failed to read base file")
+			return
+		}
+		if len(baseData) > maxInputBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "base must be 5 MiB or smaller")
+			return
+		}
+		if len(bytes.TrimSpace(baseData)) > 0 {
+			options.EgernBase = baseData
+		}
+	}
 	file, _, err := r.FormFile("file")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "file is required")
@@ -139,7 +165,74 @@ func (s *Server) convertFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "input must be 5 MiB or smaller")
 		return
 	}
-	s.writeConversion(w, source, target, data, options)
+	s.writeConversionPart(w, source, target, r.FormValue("part"), r.FormValue("policy"), data, options)
+}
+
+type subscriptionConvertRequest struct {
+	Target    string   `json:"target"`
+	URLs      []string `json:"urls"`
+	GroupType string   `json:"groupType"`
+	GroupName string   `json:"groupName"`
+}
+
+func (s *Server) convertSubscription(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxInputBytes)
+	defer r.Body.Close()
+
+	var req subscriptionConvertRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "request body must be JSON")
+		return
+	}
+	result, err := s.service.ConvertSubscription(req.Target, req.URLs, req.GroupType, req.GroupName)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"target":    result.Target,
+		"filename":  result.Filename,
+		"extension": result.Extension,
+		"content":   string(result.Content),
+		"warnings":  result.Warnings,
+	})
+}
+
+func subscriptionURLsFromValues(values url.Values) []string {
+	var urls []string
+	for _, chunk := range values["url"] {
+		urls = append(urls, strings.Split(chunk, ",")...)
+	}
+	for _, chunk := range values["urls"] {
+		urls = append(urls, strings.Split(chunk, ",")...)
+	}
+	return urls
+}
+
+func (s *Server) subscribeSubscription(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	urls := subscriptionURLsFromValues(r.URL.Query())
+	groupType := strings.TrimSpace(r.URL.Query().Get("type"))
+	if groupType == "" {
+		groupType = strings.TrimSpace(r.URL.Query().Get("group_type"))
+	}
+
+	cacheKey := "subscription\x00" + target + "\x00" + strings.Join(urls, ",") + "\x00" + groupType
+	if result, ok := s.getCachedSubscription(cacheKey); ok {
+		w.Header().Set("X-Clash-Nexus-Cache", "HIT")
+		writeSubscription(w, result)
+		return
+	}
+
+	result, err := s.service.ConvertSubscription(target, urls, groupType, "")
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	s.setCachedSubscription(cacheKey, result)
+
+	w.Header().Set("X-Clash-Nexus-Cache", "MISS")
+	writeSubscription(w, result)
 }
 
 func (s *Server) subscribe(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +267,81 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request) {
 	} else {
 		result, err = s.service.ConvertBytesFromWithOptions(source, target, data, options)
 	}
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	s.setCachedSubscription(cacheKey, result)
+
+	w.Header().Set("X-Clash-Nexus-Cache", "MISS")
+	writeSubscription(w, result)
+}
+
+func (s *Server) subscribeNodes(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if target == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "target is required")
+		return
+	}
+	if rawURL == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "url is required")
+		return
+	}
+	options := optionsFromValues(r.URL.Query())
+
+	cacheKey := "nodes\x00" + source + "\x00" + target + "\x00" + rawURL + "\x00" + optionsCacheKey(options)
+	if result, ok := s.getCachedSubscription(cacheKey); ok {
+		w.Header().Set("X-Clash-Nexus-Cache", "HIT")
+		writeSubscription(w, result)
+		return
+	}
+
+	data, err := s.fetchRemote(rawURL)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	result, err := s.service.ConvertNodesFrom(source, target, data, options)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	s.setCachedSubscription(cacheKey, result)
+
+	w.Header().Set("X-Clash-Nexus-Cache", "MISS")
+	writeSubscription(w, result)
+}
+
+func (s *Server) subscribeRules(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	policy := strings.TrimSpace(r.URL.Query().Get("policy"))
+	if target == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "target is required")
+		return
+	}
+	if rawURL == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "url is required")
+		return
+	}
+	options := optionsFromValues(r.URL.Query())
+
+	cacheKey := "rules\x00" + source + "\x00" + target + "\x00" + rawURL + "\x00" + policy + "\x00" + optionsCacheKey(options)
+	if result, ok := s.getCachedSubscription(cacheKey); ok {
+		w.Header().Set("X-Clash-Nexus-Cache", "HIT")
+		writeSubscription(w, result)
+		return
+	}
+
+	data, err := s.fetchRemote(rawURL)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	result, err := s.service.ConvertRulesFrom(source, target, data, policy, options)
 	if err != nil {
 		writeAppError(w, err)
 		return
@@ -284,13 +452,28 @@ func (s *Server) fetchRemote(raw string) ([]byte, error) {
 	return data, nil
 }
 
-func (s *Server) writeConversion(w http.ResponseWriter, source, target string, data []byte, options converter.Options) {
+func (s *Server) writeConversionPart(w http.ResponseWriter, source, target, part, policy string, data []byte, options converter.Options) {
+	part = strings.ToLower(strings.TrimSpace(part))
+	if part == "" && len(bytes.TrimSpace(options.EgernBase)) > 0 && !strings.EqualFold(strings.TrimSpace(target), "egern") {
+		writeError(w, http.StatusBadRequest, "bad_request", "base is only supported for target egern")
+		return
+	}
 	var result app.Result
 	var err error
-	if strings.TrimSpace(source) == "" || strings.EqualFold(strings.TrimSpace(source), "clash") {
-		result, err = s.service.ConvertBytesWithOptions(strings.TrimSpace(target), data, options)
-	} else {
-		result, err = s.service.ConvertBytesFromWithOptions(source, strings.TrimSpace(target), data, options)
+	switch part {
+	case "nodes":
+		result, err = s.service.ConvertNodesFrom(source, strings.TrimSpace(target), data, options)
+	case "rules":
+		result, err = s.service.ConvertRulesFrom(source, strings.TrimSpace(target), data, policy, options)
+	case "", "full":
+		if strings.TrimSpace(source) == "" || strings.EqualFold(strings.TrimSpace(source), "clash") {
+			result, err = s.service.ConvertBytesWithOptions(strings.TrimSpace(target), data, options)
+		} else {
+			result, err = s.service.ConvertBytesFromWithOptions(source, strings.TrimSpace(target), data, options)
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "part must be full, nodes, or rules")
+		return
 	}
 	if err != nil {
 		writeAppError(w, err)
@@ -302,6 +485,7 @@ func (s *Server) writeConversion(w http.ResponseWriter, source, target string, d
 		"extension": result.Extension,
 		"content":   string(result.Content),
 		"warnings":  result.Warnings,
+		"policies":  result.Policies,
 	})
 }
 
@@ -309,6 +493,7 @@ func optionsFromRequest(req convertRequest) converter.Options {
 	return converter.Options{
 		QXFinalProxyChain:    req.QXFinalProxyChain,
 		ExpandProxyProviders: req.ExpandProxyProviders,
+		EgernBase:            []byte(req.BaseYAML),
 	}
 }
 
@@ -355,6 +540,8 @@ func writeAppError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "unknown_target", err.Error())
 	case errors.Is(err, app.ErrUnknownSource), errors.Is(err, app.ErrInvalidLoon), errors.Is(err, app.ErrUnsupportedConversion):
 		writeError(w, http.StatusBadRequest, "invalid_conversion", err.Error())
+	case errors.Is(err, app.ErrInvalidSubscription):
+		writeError(w, http.StatusBadRequest, "invalid_subscription", err.Error())
 	case errors.Is(err, app.ErrInvalidYAML):
 		writeError(w, http.StatusBadRequest, "invalid_yaml", err.Error())
 	case errors.Is(err, app.ErrConvertFailed):

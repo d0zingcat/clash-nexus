@@ -44,10 +44,13 @@ func runServe(service *app.Service, args []string) {
 
 func runConvert(service *app.Service, args []string) {
 	args = normalizeFlagArgs(args, map[string]bool{
-		"-target": true,
-		"-source": true,
-		"-input":  true,
-		"-o":      true,
+		"-target":            true,
+		"-source":            true,
+		"-input":             true,
+		"-o":                 true,
+		"-base":              true,
+		"-subscription-urls": true,
+		"-subscription-type": true,
 	})
 	targetHelp := service.TargetHelp()
 	fs := flag.NewFlagSet(filepath.Base(os.Args[0]), flag.ExitOnError)
@@ -55,7 +58,10 @@ func runConvert(service *app.Service, args []string) {
 	sourceFlag := fs.String("source", "clash", "Input format: clash or loon")
 	inputFlag := fs.String("input", "", "Path to input config file")
 	outputFlag := fs.String("o", "", "Output file path (default: output/<target><ext>)")
+	baseFlag := fs.String("base", "", "Existing Egern config merged as base (only with -target egern)")
 	expandProvidersFlag := fs.Bool("expand-proxy-providers", false, "Expand proxy-providers into static nodes for any target (useful for Loon/Egern/QX)")
+	subscriptionURLsFlag := fs.String("subscription-urls", "", "Comma-separated node-subscription URLs for direct passthrough (no fetch; not supported for singbox)")
+	subscriptionTypeFlag := fs.String("subscription-type", "url-test", "Subscription strategy: select, url-test, fallback or load-balance")
 
 	fs.Usage = func() {
 		cmd := filepath.Base(os.Args[0])
@@ -74,6 +80,7 @@ func runConvert(service *app.Service, args []string) {
 		fmt.Fprintf(os.Stderr, "  %s -target singbox input/clash.yaml\n", cmd)
 		fmt.Fprintf(os.Stderr, "  %s -target clash -expand-proxy-providers input/clash.yaml\n", cmd)
 		fmt.Fprintf(os.Stderr, "  %s -target loon -expand-proxy-providers input/clash.yaml\n", cmd)
+		fmt.Fprintf(os.Stderr, "  %s -target egern -subscription-urls https://example.com/sub -subscription-type url-test\n", cmd)
 		fmt.Fprintf(os.Stderr, "  %s -target loon -input input/clash.yaml -o output/custom.conf\n", cmd)
 		fmt.Fprintf(os.Stderr, "  %s serve -addr 127.0.0.1:8080\n\n", cmd)
 		fmt.Fprintf(os.Stderr, "Output:\n")
@@ -86,9 +93,47 @@ func runConvert(service *app.Service, args []string) {
 	if inputPath == "" && fs.NArg() > 0 {
 		inputPath = fs.Arg(0)
 	}
-	if *targetFlag == "" || inputPath == "" {
+	if *targetFlag == "" || (inputPath == "" && strings.TrimSpace(*subscriptionURLsFlag) == "") {
 		fs.Usage()
 		os.Exit(1)
+	}
+	if strings.TrimSpace(*subscriptionURLsFlag) != "" && inputPath != "" {
+		fmt.Fprintf(os.Stderr, "Error: -subscription-urls cannot be combined with an input file\n")
+		os.Exit(1)
+	}
+	if strings.TrimSpace(*baseFlag) != "" && !strings.EqualFold(strings.TrimSpace(*targetFlag), "egern") {
+		fmt.Fprintf(os.Stderr, "Error: -base is only supported with -target egern\n")
+		os.Exit(1)
+	}
+	if strings.TrimSpace(*baseFlag) != "" && strings.TrimSpace(*subscriptionURLsFlag) != "" {
+		fmt.Fprintf(os.Stderr, "Error: -base cannot be combined with -subscription-urls\n")
+		os.Exit(1)
+	}
+
+	if strings.TrimSpace(*subscriptionURLsFlag) != "" {
+		urls := strings.Split(*subscriptionURLsFlag, ",")
+		result, err := service.ConvertSubscription(*targetFlag, urls, *subscriptionTypeFlag, "")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+			os.Exit(1)
+		}
+		for _, warning := range result.Warnings {
+			fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+		}
+		outPath := *outputFlag
+		if outPath == "" {
+			outPath = "output/" + result.Target + result.Extension
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: cannot create output directory: %s\n", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(outPath, result.Content, 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: cannot write output: %s\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Converted subscription (%s): %d url(s) -> %s\n", result.Target, len(urls), outPath)
+		return
 	}
 
 	data, err := os.ReadFile(inputPath)
@@ -100,6 +145,14 @@ func runConvert(service *app.Service, args []string) {
 	options := converter.Options{
 		ExpandProxyProviders: *expandProvidersFlag,
 		BasePath:             filepath.Dir(inputPath),
+	}
+	if strings.TrimSpace(*baseFlag) != "" {
+		baseData, err := os.ReadFile(*baseFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: cannot read base file: %s\n", err)
+			os.Exit(1)
+		}
+		options.EgernBase = baseData
 	}
 	result, err := service.ConvertBytesFromWithOptions(*sourceFlag, *targetFlag, data, options)
 	if err != nil {

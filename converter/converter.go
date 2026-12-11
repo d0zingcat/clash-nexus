@@ -8,6 +8,11 @@ type Options struct {
 	QXFinalProxyChain    bool
 	ExpandProxyProviders bool
 	BasePath             string
+	// EgernBase holds an existing Egern YAML config. Only the Egern
+	// converter honors it: subscription-owned keys are replaced with
+	// freshly converted values while every other top-level key
+	// (mitm, modules, rewrites, ...) is preserved verbatim.
+	EgernBase []byte
 }
 
 // Converter converts a Clash (mihomo) YAML configuration to another format.
@@ -27,4 +32,20 @@ type Converter interface {
 // OptionConverter can consume target-specific conversion options.
 type OptionConverter interface {
 	ConvertWithOptions(config map[string]interface{}, root *yaml.Node, options Options) ([]byte, []string, error)
+}
+
+// NodesConverter exports only the proxy nodes in the target's native
+// remote-proxy / proxy-provider format (without policy groups, rules, or
+// general settings). It returns content, file extension, warnings, and error.
+type NodesConverter interface {
+	ConvertNodes(config map[string]interface{}, root *yaml.Node, options Options) ([]byte, string, []string, error)
+}
+
+// RulesConverter exports only the rules in the target's native format.
+// When policy is empty, it exports all rules (combined).
+// When policy is non-empty, it filters rules targeting that policy and
+// formats them as a target-native rule-set (with the policy action stripped).
+// It returns content, file extension, warnings, and error.
+type RulesConverter interface {
+	ConvertRules(config map[string]interface{}, root *yaml.Node, policy string, options Options) ([]byte, string, []string, error)
 }

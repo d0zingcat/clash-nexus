@@ -21,9 +21,13 @@ type ConvertResponse = {
   extension: string
   content: string
   warnings?: string[]
+  policies?: string[]
 }
 
-type Mode = "yaml" | "file" | "url"
+type Mode = "yaml" | "file" | "url" | "subscription"
+type OutputPart = "full" | "nodes" | "rules"
+
+const subscriptionTypes = ["url-test", "select", "fallback", "load-balance"] as const
 type Source = "clash" | "loon"
 
 function App() {
@@ -37,10 +41,16 @@ function App() {
   const [result, setResult] = React.useState("")
   const [filename, setFilename] = React.useState("converted.txt")
   const [warnings, setWarnings] = React.useState<string[]>([])
+  const [policies, setPolicies] = React.useState<string[]>([])
+  const [part, setPart] = React.useState<OutputPart>("full")
+  const [selectedPolicy, setSelectedPolicy] = React.useState("")
   const [status, setStatus] = React.useState("")
   const [loading, setLoading] = React.useState(false)
   const [qxFinalProxyChain, setQXFinalProxyChain] = React.useState(false)
   const [expandProxyProviders, setExpandProxyProviders] = React.useState(false)
+  const [baseYaml, setBaseYaml] = React.useState("")
+  const [subURLs, setSubURLs] = React.useState("")
+  const [subType, setSubType] = React.useState<string>("url-test")
 
   React.useEffect(() => {
     fetch("/api/targets")
@@ -52,8 +62,30 @@ function App() {
       .catch((error: Error) => setStatus(error.message))
   }, [])
 
+  const subscriptionURLs = React.useMemo(
+    () => subURLs.split("\n").map((line) => line.trim()).filter((line) => line !== ""),
+    [subURLs],
+  )
+
   const subscriptionLink = React.useMemo(() => {
-    if (mode !== "url" || !url.trim() || !target) {
+    if (!target) {
+      return ""
+    }
+    if (mode === "subscription") {
+      if (subscriptionURLs.length === 0) {
+        return ""
+      }
+      const link = new URL("/api/subscribe/subscription", window.location.origin)
+      link.searchParams.set("target", target)
+      for (const sub of subscriptionURLs) {
+        link.searchParams.append("url", sub)
+      }
+      if (subType) {
+        link.searchParams.set("type", subType)
+      }
+      return link.toString()
+    }
+    if (mode !== "url" || !url.trim()) {
       return ""
     }
     const link = new URL("/api/subscribe", window.location.origin)
@@ -67,7 +99,37 @@ function App() {
       link.searchParams.set("expand_proxy_providers", "1")
     }
     return link.toString()
-  }, [expandProxyProviders, mode, qxFinalProxyChain, source, target, url])
+  }, [expandProxyProviders, mode, qxFinalProxyChain, source, subType, subscriptionURLs, target, url])
+
+  const buildRemotePartLink = React.useCallback(
+    (path: string, extra?: Record<string, string>) => {
+      if (!target || mode !== "url" || !url.trim()) {
+        return ""
+      }
+      const link = new URL(path, window.location.origin)
+      link.searchParams.set("target", target)
+      link.searchParams.set("source", source)
+      link.searchParams.set("url", url.trim())
+      if (target === "qx" && qxFinalProxyChain) {
+        link.searchParams.set("qx_final_proxy_chain", "1")
+      }
+      if (expandProxyProviders) {
+        link.searchParams.set("expand_proxy_providers", "1")
+      }
+      if (extra) {
+        for (const [k, v] of Object.entries(extra)) {
+          if (v) {
+            link.searchParams.set(k, v)
+          }
+        }
+      }
+      return link.toString()
+    },
+    [expandProxyProviders, mode, qxFinalProxyChain, source, target, url],
+  )
+
+  const nodesSubscriptionLink = React.useMemo(() => buildRemotePartLink("/api/subscribe/nodes"), [buildRemotePartLink])
+  const rulesSubscriptionLink = React.useMemo(() => buildRemotePartLink("/api/subscribe/rules"), [buildRemotePartLink])
 
   const visibleTargets = targets.filter((item) => source !== "loon" || item.name !== "loon")
 
@@ -90,18 +152,36 @@ function App() {
     setStatus("转换中...")
     try {
       let response: Response
-        if (mode === "file") {
+      if (mode === "subscription") {
+        if (subscriptionURLs.length === 0) {
+          throw new Error("请填写至少一个订阅链接")
+        }
+        response = await fetch("/api/convert/subscription", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target, urls: subscriptionURLs, groupType: subType }),
+        })
+      } else if (mode === "file") {
         if (!file) {
           throw new Error("请选择 YAML 文件")
         }
         const form = new FormData()
-          form.set("target", target)
-          form.set("source", source)
+        form.set("target", target)
+        form.set("source", source)
+        if (part !== "full") {
+          form.set("part", part)
+        }
+        if (part === "rules" && selectedPolicy.trim()) {
+          form.set("policy", selectedPolicy.trim())
+        }
         if (target === "qx" && qxFinalProxyChain) {
           form.set("qx_final_proxy_chain", "1")
         }
         if (expandProxyProviders) {
           form.set("expand_proxy_providers", "1")
+        }
+        if (part === "full" && target === "egern" && baseYaml.trim()) {
+          form.set("baseYaml", baseYaml)
         }
         form.set("file", file)
         response = await fetch("/api/convert/file", { method: "POST", body: form })
@@ -114,8 +194,11 @@ function App() {
             source,
             yaml: mode === "yaml" ? yaml : undefined,
             url: mode === "url" ? url.trim() : undefined,
+            part: part !== "full" ? part : undefined,
+            policy: part === "rules" && selectedPolicy.trim() ? selectedPolicy.trim() : undefined,
             qxFinalProxyChain: target === "qx" && qxFinalProxyChain,
             expandProxyProviders: expandProxyProviders,
+            baseYaml: part === "full" && target === "egern" && baseYaml.trim() ? baseYaml : undefined,
           }),
         })
       }
@@ -123,6 +206,7 @@ function App() {
       setResult(data.content || "")
       setFilename(data.filename || "converted.txt")
       setWarnings(data.warnings || [])
+      setPolicies(data.policies || [])
       setStatus("完成")
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "转换失败")
@@ -150,8 +234,12 @@ function App() {
     setYaml("")
     setURL("")
     setFile(null)
+    setSubURLs("")
+    setBaseYaml("")
     setResult("")
     setWarnings([])
+    setPolicies([])
+    setSelectedPolicy("")
     setStatus("")
   }
 
@@ -162,7 +250,7 @@ function App() {
           <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Local converter</p>
           <h1 className="text-3xl font-semibold tracking-normal md:text-4xl">Clash Nexus</h1>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">
-            Clash YAML 转换为 sing-box、Stash、Loon、Egern 或 Quantumult X。支持粘贴、上传和远程 URL，并为远程配置生成可订阅的转换地址。
+            Clash YAML 转换为 sing-box、Stash、Loon、Egern 或 Quantumult X。支持粘贴、上传、远程 URL 和节点订阅直通，并为远程配置生成可订阅的转换地址。
           </p>
         </div>
         <div className="rounded-md border px-3 py-1.5 text-xs font-medium text-muted-foreground">127.0.0.1 only</div>
@@ -227,14 +315,78 @@ function App() {
                   </span>
                 </label>
               )}
+              {mode !== "subscription" && (
+                <div className="grid gap-2">
+                  <Label>输出内容</Label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([
+                      ["full", "完整配置"],
+                      ["nodes", "仅节点"],
+                      ["rules", "仅规则"],
+                    ] as [OutputPart, string][]).map(([value, label]) => (
+                      <Button
+                        key={value}
+                        type="button"
+                        variant={part === value ? "default" : "outline"}
+                        onClick={() => setPart(value)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                  {part === "rules" && (
+                    <div className="grid gap-2 pt-1">
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={selectedPolicy === "" ? "default" : "outline"}
+                          onClick={() => setSelectedPolicy("")}
+                        >
+                          全部（合并）
+                        </Button>
+                        {policies.map((p) => (
+                          <Button
+                            key={p}
+                            type="button"
+                            size="sm"
+                            variant={selectedPolicy === p ? "default" : "outline"}
+                            onClick={() => setSelectedPolicy(p)}
+                          >
+                            {p}
+                          </Button>
+                        ))}
+                      </div>
+                      <Input
+                        placeholder="留空导出合并规则；填写策略名（如 PROXY）导出独立 Rule-Set"
+                        value={selectedPolicy}
+                        onChange={(event) => setSelectedPolicy(event.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+              {target === "egern" && mode !== "subscription" && part === "full" && (
+                <div className="grid gap-2">
+                  <Label htmlFor="baseYaml">存量 Egern 配置（可选，用于保留 MITM 与插件）</Label>
+                  <Textarea
+                    id="baseYaml"
+                    className="min-h-[160px] resize-y font-mono text-xs leading-5"
+                    placeholder="粘贴当前正在用的 Egern Profile.yaml；转换后只更新 proxies、policy_groups、rules、dns，其余（mitm、modules 等）原样保留"
+                    value={baseYaml}
+                    onChange={(event) => setBaseYaml(event.target.value)}
+                  />
+                </div>
+              )}
             </div>
           </CardHeader>
           <CardContent className="pt-5">
             <Tabs value={mode} onValueChange={(value) => setMode(value as Mode)}>
-              <TabsList className="grid w-full grid-cols-3">
+              <TabsList className="grid w-full grid-cols-4">
                 <TabsTrigger value="yaml">粘贴 YAML</TabsTrigger>
                 <TabsTrigger value="file">上传文件</TabsTrigger>
                 <TabsTrigger value="url">远程 URL</TabsTrigger>
+                <TabsTrigger value="subscription">订阅链接</TabsTrigger>
               </TabsList>
 
               <TabsContent value="yaml">
@@ -270,14 +422,114 @@ function App() {
                     <Label htmlFor="url">远程{source === "loon" ? " Loon" : " Clash"}配置 URL</Label>
                     <Input id="url" type="url" placeholder="https://example.com/clash.yaml" value={url} onChange={(event) => setURL(event.target.value)} />
                   </div>
+                  <div className="grid gap-4 rounded-lg border bg-muted/30 p-4">
+                    <div>
+                      <div className="mb-2 flex items-center gap-2">
+                        <Link2 className="h-4 w-4" />
+                        <h3 className="text-sm font-medium">完整配置订阅</h3>
+                      </div>
+                      <p className="mb-3 text-xs leading-5 text-muted-foreground">填到客户端订阅中，每次更新会拉取远程配置并覆盖整份配置。</p>
+                      <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                        <Input readOnly value={subscriptionLink} placeholder="输入 URL 后生成" />
+                        <Button variant="outline" disabled={!subscriptionLink} onClick={() => copy(subscriptionLink, "已复制完整配置订阅地址")}>
+                          <Link2 className="mr-2 h-4 w-4" />
+                          复制链接
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="border-t pt-4">
+                      <div className="mb-2 flex items-center gap-2">
+                        <Link2 className="h-4 w-4" />
+                        <h3 className="text-sm font-medium">节点订阅链接（仅节点）</h3>
+                      </div>
+                      <p className="mb-3 text-xs leading-5 text-muted-foreground">仅导出节点列表（不含策略组与规则），可作为客户端的远程节点订阅 / Proxy Provider，避免更新覆盖本地配置。</p>
+                      <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                        <Input readOnly value={nodesSubscriptionLink} placeholder="输入 URL 后生成" />
+                        <Button variant="outline" disabled={!nodesSubscriptionLink} onClick={() => copy(nodesSubscriptionLink, "已复制节点订阅地址")}>
+                          <Link2 className="mr-2 h-4 w-4" />
+                          复制节点
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="border-t pt-4">
+                      <div className="mb-2 flex items-center gap-2">
+                        <Link2 className="h-4 w-4" />
+                        <h3 className="text-sm font-medium">规则订阅链接（合并）</h3>
+                      </div>
+                      <p className="mb-3 text-xs leading-5 text-muted-foreground">导出原配置的全部规则（合并）。</p>
+                      <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                        <Input readOnly value={rulesSubscriptionLink} placeholder="输入 URL 后生成" />
+                        <Button variant="outline" disabled={!rulesSubscriptionLink} onClick={() => copy(rulesSubscriptionLink, "已复制合并规则地址")}>
+                          <Link2 className="mr-2 h-4 w-4" />
+                          复制规则
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="border-t pt-4">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-medium">按策略拆分的规则集链接（Rule-Set）</h3>
+                        {policies.length > 0 && <span className="text-xs text-muted-foreground">{policies.length} 个策略</span>}
+                      </div>
+                      {policies.length === 0 ? (
+                        <p className="text-xs leading-5 text-muted-foreground">点击下方「转换」后，将自动识别配置中的所有策略并生成独立的 Rule-Set 订阅链接（已剥离策略动作，可直接作为客户端规则集订阅）。</p>
+                      ) : (
+                        <div className="grid max-h-[220px] gap-2 overflow-y-auto pr-1">
+                          {policies.map((policy) => {
+                            const policyLink = buildRemotePartLink("/api/subscribe/rules", { policy })
+                            return (
+                              <div key={policy} className="grid items-center gap-2 sm:grid-cols-[120px_1fr_auto]">
+                                <span className="truncate text-xs font-medium" title={policy}>{policy}</span>
+                                <Input readOnly className="h-8 text-xs" value={policyLink} />
+                                <Button size="sm" variant="outline" disabled={!policyLink} onClick={() => copy(policyLink, `已复制 ${policy} 规则集链接`)}>
+                                  复制
+                                </Button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </TabsContent>
+
+              <TabsContent value="subscription">
+                <div className="grid min-h-[430px] content-start gap-5">
+                  <div className="grid gap-2">
+                    <Label htmlFor="sub-urls">节点订阅链接（每行一个，最多 10 个）</Label>
+                    <Textarea
+                      id="sub-urls"
+                      className="min-h-[180px] resize-y font-mono text-xs leading-5"
+                      placeholder={"https://example.com/sub1\nhttps://example.com/sub2"}
+                      value={subURLs}
+                      onChange={(event) => setSubURLs(event.target.value)}
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label>策略类型</Label>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {subscriptionTypes.map((item) => (
+                        <Button key={item} type="button" variant={subType === item ? "default" : "outline"} onClick={() => setSubType(item)}>
+                          <span className="text-xs">{item}</span>
+                        </Button>
+                      ))}
+                    </div>
+                    <p className="text-xs leading-5 text-muted-foreground">直通引用：订阅 URL 原样写入目标配置，由客户端拉取，不在服务端抓取解析。输出组名为“订阅优选”。</p>
+                    {target === "singbox" && (
+                      <p className="text-xs leading-5 text-muted-foreground">sing-box 没有订阅引用能力，直通模式暂不支持，请用完整配置转换。</p>
+                    )}
+                  </div>
                   <div className="rounded-lg border bg-muted/30 p-4">
                     <div className="mb-3 flex items-center gap-2">
                       <Link2 className="h-4 w-4" />
                       <h3 className="text-sm font-medium">订阅地址</h3>
                     </div>
-                    <p className="mb-4 text-sm leading-6 text-muted-foreground">填到客户端订阅中，每次请求都会实时拉取远程 Clash 配置并转换。</p>
+                    <p className="mb-4 text-sm leading-6 text-muted-foreground">填到客户端订阅中，每次请求都会实时按上述订阅链接生成转换结果。</p>
                     <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
-                      <Input readOnly value={subscriptionLink} placeholder="输入 URL 后生成" />
+                      <Input readOnly value={subscriptionLink} placeholder="输入订阅链接后生成" />
                       <Button variant="outline" disabled={!subscriptionLink} onClick={() => copy(subscriptionLink, "已复制订阅地址")}>
                         <Link2 className="mr-2 h-4 w-4" />
                         复制链接
