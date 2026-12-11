@@ -128,7 +128,7 @@ curl -X POST http://127.0.0.1:8080/api/convert/file \
 展开不是把 Clash 节点原样照搬，而是先进入目标转换器，按目标格式重新生成节点定义：
 
 - Loon 写入 `[Proxy]` 行，Quantumult X 写入 `[server_local]`，Egern / Stash 写入各自的 YAML 结构
-- 目标不支持的节点类型或字段会被跳过并返回 warning，策略组中的失效引用同步移除；成员全部失效的组回退到 `DIRECT` / `direct`
+- 目标不支持的节点类型或字段会被跳过并返回 warning，策略组中的失效引用同步移除；原有成员全部失效的组使用 `REJECT` / `reject`，避免意外直连。直接引用已删除节点的规则也使用 `REJECT` 并返回 warning，保留匹配条件和规则顺序。
 - 字段名差异会按目标修正，例如 Stash 的 Hysteria2 使用 `auth`、`up-speed`、`down-speed`，转换时会从 Clash 的 `password`、`up`、`down` 自动映射
 - Loon 中节点重名时使用 `provider - name` 而不是 `[provider] name`，避免行首 `[` 被当成 section header
 
@@ -148,6 +148,24 @@ Web 页面、`/api/convert` 和 `/api/subscribe` 同样支持该选项：JSON �
 
 CLI 同样支持：`./clash-nexus -target egern -subscription-urls https://example.com/sub1,https://example.com/sub2 -subscription-type url-test`（不可与输入文件混用）。
 
+## Tailscale 转换
+
+| target | 行为 |
+| --- | --- |
+| `clash` | 原样保留节点字段与引用 |
+| `singbox` | 转为 sing-box 1.12+ 的 `endpoints`，不要求 `server` / `port`；映射登录、状态目录、子网路由、出口与拨号字段 |
+| `stash` | 保留官方支持的登录、设备名、控制面、出口、`auto-route-disabled`、`direct-peer-udp` 和 `dialer-proxy`；不支持的 Mihomo 字段删除并警告 |
+| `egern` | 按 Egern 源码编辑器导出结构生成 `tailscale` 节点；映射登录、设备名、控制面、指定出口与代理链，保留规则和策略组引用 |
+| `loon` / `qx` | 当前转换器跳过节点并警告，清理策略组引用；直接引用该节点的规则改为拒绝 |
+
+sing-box 的 endpoint 不支持 Mihomo 的 `udp: false` 开关，此时会提示差异。Mihomo 的 `exit-node: auto:any` 没有已核实的 sing-box 等价配置，节点会被跳过，引用它的规则拒绝流量；请指定出口名称或 IP。
+
+Stash 未设置 `exit-node` 时会自动选择可用出口，并默认自动接管 Tailnet 路由；这与 Mihomo 的行为不同，转换时会返回 warning。Stash 不接受此处的 Mihomo `state-dir`、`accept-routes`、`udp`、`ephemeral` 等字段。
+
+Egern 字段结构依据用户提供的 App 源码编辑器导出截图：`proxies: [{tailscale: {...}}]`。映射 `auth-key` → `auth_key`、`control-url` → `control_url`、`exit-node` → `exit_node`；有密钥时关闭 `interactive_login`，无密钥时启用交互登录。输出 `auto_add_magic_dns_rule: false`，由原有规则决定流量去向；IPv6/IPv4 优先映射为 `prefer_ipv6`，严格限制地址族则警告。`state` 的含义尚未确认，因此不会将 Mihomo 的 `state-dir` 写入该字段。`accept-routes`、`ephemeral`、`exit-node-allow-lan-access` 等未核实映射的字段省略并警告，`auto:any` 出口跳过节点并拒绝受影响流量。此结构尚未做 Egern 真机导入与连通性测试。
+
+依据：[Mihomo](https://wiki.metacubex.one/config/proxies/tailscale/)、[sing-box](https://sing-box.sagernet.org/configuration/endpoint/tailscale/)、[Stash](https://stash.wiki/en/proxy-protocols/proxy-types#tailscale)、[Egern 配置文档](https://egernapp.com/docs/configuration/proxies/)。
+
 ## Loon 转换
 
 ### 节点协议
@@ -162,6 +180,8 @@ CLI 同样支持：`./clash-nexus -target egern -subscription-urls https://examp
 | wireguard | WireGuard |
 | anytls | AnyTLS |
 
+目标为最新 Loon 文档：节点及订阅 `server-dns` 需要 3.5.2 (996)+，`include-tun` 需要 Build 1007+，`DOMAIN-WILDCARD` 需要 Build 1008+。
+
 ### 配置段落映射
 
 | Clash | Loon | 说明 |
@@ -175,6 +195,9 @@ CLI 同样支持：`./clash-nexus -target egern -subscription-urls https://examp
 | `rule-providers` | `[Remote Rule]` | 远程规则订阅 |
 | `dns` | `[General]` dns-server/doh-server/doq-server/doh3-server | DNS 配置 |
 | `hosts` | `[Host]` | 域名映射 |
+| `dns.proxy-server-nameserver` | 节点及 `[Remote Proxy]` 的 `server-dns` | 单独用于节点域名解析，保留完整列表并加引号；DoT、路由附加选项及专用 policy 警告并留待手动配置 |
+| `tun.route-address` | `[General] include-tun` | 仅在 tun 启用时转换 IPv4 CIDR；添加到 Loon 默认路由，不能替换其默认路由表 |
+| `DOMAIN-WILDCARD` | `[Rule] DOMAIN-WILDCARD` | 保留 `*`、`?`、`[...]` |
 
 ### 自动处理
 
@@ -183,6 +206,13 @@ CLI 同样支持：`./clash-nexus -target egern -subscription-urls https://examp
 - `dialer-proxy` 节点自动生成 `[Proxy Chain]` 条目，策略组中的引用同步替换
 - `proxy-providers` 的 `filter` 正则自动转为 `[Remote Filter]` 的 `NameRegex`
 - 配置 SubStore 解析器以兼容各类订阅格式
+- 节点保留 IP 解析策略、证书 SHA-256 指纹、受支持的 TLS profile 和 TFO；SOCKS5 TLS 显式写入 `over-tls=true`
+- Hysteria2 保留 Salamander 密码、跳端口、固定跳转间隔、ALPN 和下载带宽（换算为 Mbps）；AnyTLS 保留 idle-session-timeout
+- WireGuard 保留多个 peer、Base64 reserved、IPv6 endpoint、双栈 DNS 和 `persistent-keepalive`，使用最新文档的 `keepalive` 字段
+- 订阅检查接受原生 Loon 节点、URI，以及带 `[General]` / `[Host]` / `[Proxy]` 的订阅文件（含整体 Base64 编码）
+- Loon 未文档化的 gRPC/h2 等传输、实际不等价的 Trojan HTTP、Hysteria2 Gecko/Realm 和随机跳转间隔会跳过并警告
+
+2026-10-27 的来源、版本要求和边界见 [Loon 文档审计](docs/fixes/2026-10-27-loon-current-docs.md)。
 - 转换时自动拉取每个 `proxy-providers` 的订阅 URL，校验内容是否为**通用节点格式**（见下文注意事项）
 - 使用 `-expand-proxy-providers` 时，节点会被抓取并写入 `[Proxy]`，`[Remote Proxy]` 与 `[Remote Filter]` 留空，策略组直接引用静态节点
 
