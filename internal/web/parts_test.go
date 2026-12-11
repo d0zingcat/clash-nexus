@@ -123,3 +123,37 @@ func TestConvertJSONReturnsPoliciesAndSupportsParts(t *testing.T) {
 		t.Fatalf("unexpected part=nodes response: status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
 }
+
+func TestSubscribeUseRemoteProviders(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sampleWebPartsYAML))
+	}))
+	defer remote.Close()
+
+	srv := NewServer(app.NewService())
+	handler := srv.Handler()
+
+	for _, target := range []string{"clash", "stash", "egern", "qx"} {
+		t.Run(target, func(t *testing.T) {
+			reqURL := "http://nexus.local/api/subscribe?target=" + target + "&source=clash&use_remote_providers=1&url=" + url.QueryEscape(remote.URL)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqURL, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, body = %s", reqURL, rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if !strings.Contains(body, "http://nexus.local/api/subscribe/nodes") {
+				t.Fatalf("expected remote nodes URL in %s output:\n%s", target, body)
+			}
+			if !strings.Contains(body, "http://nexus.local/api/subscribe/rules") {
+				t.Fatalf("expected remote rules URL in %s output:\n%s", target, body)
+			}
+			if strings.Contains(body, "hk.example.com") {
+				t.Fatalf("expected inline node hk.example.com to be replaced in %s output:\n%s", target, body)
+			}
+			if strings.Contains(body, "google.com") {
+				t.Fatalf("expected inline rule google.com to be replaced in %s output:\n%s", target, body)
+			}
+		})
+	}
+}

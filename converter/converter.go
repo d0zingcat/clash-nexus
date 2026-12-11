@@ -3,6 +3,15 @@ package converter
 
 import "gopkg.in/yaml.v3"
 
+// RemoteProviderOptions configures rewriting inline proxies and rules into
+// remote proxy-providers / rule-providers backed by clash-nexus's own
+// /api/subscribe/nodes and /api/subscribe/rules endpoints.
+type RemoteProviderOptions struct {
+	Enabled          bool
+	NodesURL         string
+	RuleURLForPolicy func(policy string) string
+}
+
 // Options carries target-specific conversion switches.
 type Options struct {
 	QXFinalProxyChain    bool
@@ -12,7 +21,8 @@ type Options struct {
 	// converter honors it: subscription-owned keys are replaced with
 	// freshly converted values while every other top-level key
 	// (mitm, modules, rewrites, ...) is preserved verbatim.
-	EgernBase []byte
+	EgernBase       []byte
+	RemoteProviders RemoteProviderOptions
 }
 
 // Converter converts a Clash (mihomo) YAML configuration to another format.
