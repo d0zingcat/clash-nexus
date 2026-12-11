@@ -3,9 +3,12 @@ package qx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -629,8 +632,122 @@ func convertVless(p map[string]interface{}) string {
 	return strings.Join(parts, ", ")
 }
 
+// convertHysteria2 emits a native server line for Quantumult X build 965+
+// (build 969+ for Gecko obfuscation).
 func convertHysteria2(p map[string]interface{}) string {
-	return "; [WARNING] Hysteria2 not natively supported in Quantumult X: " + clash.MapGetStr(p, "name", "")
+	name := clash.MapGetStr(p, "name", "")
+	warn := func(reason string) string {
+		return fmt.Sprintf("; [WARNING] Hysteria2 %q: %s", name, reason)
+	}
+	server := clash.MapGetStr(p, "server", "")
+	ports := strings.ReplaceAll(clash.MapGetStr(p, "ports", ""), " ", "")
+	port, _ := strconv.Atoi(clash.MapGetStr(p, "port", ""))
+	if port == 0 && ports != "" {
+		firstPort := ports
+		if end := strings.IndexAny(ports, ",-"); end >= 0 {
+			firstPort = ports[:end]
+		}
+		port, _ = strconv.Atoi(firstPort)
+	}
+	if server == "" || port < 1 || port > 65535 {
+		return warn("missing server or invalid port")
+	}
+	password := clash.MapGetStr(p, "password", "")
+	if password == "" {
+		password = clash.MapGetStr(p, "auth", "")
+	}
+	if !validHysteria2Credential(password) {
+		return warn("missing or unsupported authentication password")
+	}
+	sni := clash.MapGetStr(p, "sni", "")
+	if sni == "" {
+		sni = clash.MapGetStr(p, "servername", "")
+	}
+	skipVerify := clash.MapGetBool(p, "skip-cert-verify", false)
+	udp := clash.MapGetBool(p, "udp", true)
+
+	address := net.JoinHostPort(strings.Trim(server, "[]"), strconv.Itoa(port))
+	parts := []string{"hysteria2=" + address, "password=" + password}
+	if ports != "" {
+		parts = append(parts, "port-hopping="+ports)
+		if value := clash.MapGetStr(p, "hop-interval", ""); value != "" && value != "0" {
+			interval, err := strconv.Atoi(value)
+			if err != nil || interval < 5 || interval > 3600 {
+				return warn("Quantumult X requires a fixed port hopping interval of 5–3600 seconds")
+			}
+			parts = append(parts, "port-hopping-interval="+strconv.Itoa(interval))
+		}
+	}
+	switch mode := strings.ToLower(clash.MapGetStr(p, "obfs", "")); mode {
+	case "", "none", "plain":
+	case "salamander", "gecko":
+		key := clash.MapGetStr(p, "obfs-password", "")
+		if len(key) < 4 || !validHysteria2Credential(key) {
+			return warn("missing or unsupported " + mode + " password")
+		}
+		if mode == "gecko" && (clash.MapGetInt(p, "obfs-min-packet-size", 0) != 0 || clash.MapGetInt(p, "obfs-max-packet-size", 0) != 0) {
+			return warn("Quantumult X cannot preserve custom Gecko packet sizes")
+		}
+		parts = append(parts, mode+"-password="+key)
+	default:
+		return warn("unsupported obfuscation mode")
+	}
+	if mbps := parseBandwidthMbps(clash.MapGetStr(p, "down", "")); mbps > 0 {
+		parts = append(parts, fmt.Sprintf("download-bandwidth=%d", mbps))
+	}
+	if sni != "" {
+		parts = append(parts, "tls-host="+sni)
+	}
+	if fingerprint := clash.MapGetStr(p, "fingerprint", ""); fingerprint != "" {
+		fingerprint = strings.ReplaceAll(strings.TrimSpace(fingerprint), ":", "")
+		pin, err := hex.DecodeString(fingerprint)
+		if err != nil || len(pin) != sha256.Size {
+			return warn("invalid SHA-256 certificate fingerprint")
+		}
+		// Quantumult X checks the leaf certificate when a certificate pin
+		// is set. Keep verification enabled so it actually checks the pin.
+		parts = append(parts, "tls-cert-sha256="+hex.EncodeToString(pin))
+		skipVerify = false
+	}
+	parts = append(parts, "tls-verification="+clash.BoolStr(!skipVerify))
+	parts = append(parts, "udp-relay="+clash.BoolStr(udp))
+	parts = append(parts, "tag="+name)
+	return strings.Join(parts, ", ")
+}
+
+func validHysteria2Credential(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value && !strings.ContainsAny(value, ",;\r\n")
+}
+
+var bandwidthRe = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$`)
+
+// parseBandwidthMbps converts values such as "100", "100 Mbps", "1 Gbps" or
+// "10 MBps" to whole Mbps. It returns 0 when the value cannot be parsed.
+func parseBandwidthMbps(v string) int {
+	m := bandwidthRe.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return 0
+	}
+	n, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0
+	}
+	switch m[2] {
+	case "", "mbps", "Mbps", "mb", "Mb", "M", "m":
+	case "kbps", "Kbps", "kb", "Kb", "K", "k":
+		n /= 1000
+	case "gbps", "Gbps", "gb", "Gb", "G", "g":
+		n *= 1000
+	case "MBps", "mBps":
+		n *= 8
+	case "KBps", "kBps":
+		n *= 8.0 / 1000
+	case "GBps", "gBps":
+		n *= 8000
+	default:
+		return 0
+	}
+	return int(n + 0.5)
 }
 
 func convertSocks5(p map[string]interface{}) string {
@@ -728,9 +845,11 @@ func convertServerLocal(proxies []map[string]interface{}) (string, []string, map
 		}
 		line := conv(p)
 		lines = append(lines, line)
-		// Converters may emit a warning comment instead of a server definition
-		// (for example Hysteria2, which Quantumult X cannot express).
+		// A warning comment does not define a server that a policy can use.
 		trimmed := strings.TrimSpace(line)
+		if warning, ok := strings.CutPrefix(trimmed, "; [WARNING] "); ok {
+			warnings = append(warnings, warning)
+		}
 		if !strings.HasPrefix(trimmed, ";") && !strings.HasPrefix(trimmed, "#") {
 			if name := clash.MapGetStr(p, "name", ""); name != "" {
 				available[name] = true

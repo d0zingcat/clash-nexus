@@ -32,6 +32,78 @@ func (c *Converter) Convert(config map[string]interface{}, root *yaml.Node) ([]b
 	return content, warnings, err
 }
 
+// ConvertWithOptions behaves like Convert, but when options.EgernBase holds
+// an existing Egern YAML config, subscription-owned keys are replaced with
+// freshly converted values while every other top-level key from the base
+// (mitm, modules, rewrites, local device settings, ...) is preserved.
+func (c *Converter) ConvertWithOptions(config map[string]interface{}, root *yaml.Node, options converter.Options) ([]byte, []string, error) {
+	warnings := []string{}
+	out := buildEgernConfig(config, root, &warnings)
+	if len(strings.TrimSpace(string(options.EgernBase))) > 0 {
+		merged, warn, err := mergeEgernWithBase(out, options.EgernBase)
+		if err != nil {
+			return nil, warnings, err
+		}
+		out = merged
+		if warn != "" {
+			warnings = append(warnings, warn)
+		}
+	}
+	content, err := converter.Marshal(out)
+	return content, warnings, err
+}
+
+// egernManagedKeys are owned by the subscription: each conversion replaces
+// them wholesale (dropping the key when the subscription yields nothing, so
+// stale nodes/groups/rules never linger). Every other top-level key belongs
+// to the user or device and is preserved from the base config.
+var egernManagedKeys = []string{"proxies", "policy_groups", "rules", "dns"}
+
+func mergeEgernWithBase(generated map[string]interface{}, baseData []byte) (map[string]interface{}, string, error) {
+	var base map[string]interface{}
+	if err := yaml.Unmarshal(baseData, &base); err != nil {
+		return nil, "", fmt.Errorf("invalid egern base YAML: %w", err)
+	}
+	if base == nil {
+		base = map[string]interface{}{}
+	}
+	managed := map[string]bool{}
+	for _, k := range egernManagedKeys {
+		managed[k] = true
+	}
+	out := make(map[string]interface{}, len(base)+len(generated))
+	for k, v := range base {
+		out[k] = v
+	}
+	for _, k := range egernManagedKeys {
+		if v, ok := generated[k]; ok {
+			out[k] = v
+		} else {
+			delete(out, k)
+		}
+	}
+	for k, v := range generated {
+		if managed[k] {
+			continue
+		}
+		if _, ok := out[k]; !ok {
+			out[k] = v
+		}
+	}
+	preserved := make([]string, 0, len(base))
+	for k := range base {
+		if !managed[k] {
+			preserved = append(preserved, k)
+		}
+	}
+	sort.Strings(preserved)
+	warn := ""
+	if len(preserved) > 0 {
+		warn = fmt.Sprintf("preserved %d user key(s) from base: %s", len(preserved), strings.Join(preserved, ", "))
+	}
+	return out, warn, nil
+}
+
 // ---------------------------------------------------------------------------
 // Top-level config assembly
 // ---------------------------------------------------------------------------

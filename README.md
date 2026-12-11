@@ -86,6 +86,14 @@ curl -X POST http://127.0.0.1:8080/api/convert \
 # 可直接填入客户端的订阅转换地址
 curl 'http://127.0.0.1:8080/api/subscribe?target=loon&url=https%3A%2F%2Fexample.com%2Fclash.yaml'
 
+# 节点订阅直通（无需完整 Clash 配置，URL 原样写入目标配置由客户端拉取）
+curl -X POST http://127.0.0.1:8080/api/convert/subscription \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"egern","urls":["https://example.com/sub1"],"groupType":"url-test"}'
+
+# 直通结果同样可订阅（type 为 select、url-test、fallback 或 load-balance）
+curl 'http://127.0.0.1:8080/api/subscribe/subscription?target=egern&url=https%3A%2F%2Fexample.com%2Fsub1&type=url-test'
+
 # 通过文件上传转换
 curl -X POST http://127.0.0.1:8080/api/convert/file \
   -F target=loon \
@@ -125,6 +133,20 @@ curl -X POST http://127.0.0.1:8080/api/convert/file \
 - Loon 中节点重名时使用 `provider - name` 而不是 `[provider] name`，避免行首 `[` 被当成 section header
 
 Web 页面、`/api/convert` 和 `/api/subscribe` 同样支持该选项：JSON 字段 `expandProxyProviders`，或订阅参数 `expand_proxy_providers=1`。
+
+### 节点订阅直通
+
+网页新增「订阅链接」页签：填写 1–10 个节点订阅 URL（每行一个）并选择策略类型（`select`、`url-test`、`fallback`、`load-balance`，默认 `url-test`），即可生成目标配置，订阅 URL 原样写入目标的原生订阅引用，由客户端拉取，服务端不抓取解析：
+
+| 目标 | 订阅引用位置 | 说明 |
+|------|------------|------|
+| `egern` | `policy_groups[].urls`（纯订阅组为 `external`） | 输出组名为「订阅优选」，并附带 `MATCH` 默认规则 |
+| `loon` | `[Remote Proxy]` + `[Proxy Group]`/`[Remote Filter]` | 写入时 Loon 转换器会联网校验一次，仅用于警告提示 |
+| `qx` | `[server_remote]` + `[policy]` | 通过 `resource-tag-regex` 引用订阅 |
+| `clash` / `stash` | `proxy-providers` + `proxy-groups`（`use`） | 原生透传 |
+| `singbox` | — | sing-box 无订阅引用能力，直通模式明确拒绝，请用完整配置转换 |
+
+CLI 同样支持：`./clash-nexus -target egern -subscription-urls https://example.com/sub1,https://example.com/sub2 -subscription-type url-test`（不可与输入文件混用）。
 
 ## Loon 转换
 

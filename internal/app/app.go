@@ -27,6 +27,7 @@ var (
 	ErrUnknownSource         = errors.New("unknown source")
 	ErrInvalidLoon           = errors.New("invalid loon")
 	ErrUnsupportedConversion = errors.New("unsupported conversion")
+	ErrInvalidSubscription   = errors.New("invalid subscription")
 )
 
 // Target describes a registered output format.
@@ -42,6 +43,7 @@ type Result struct {
 	Extension string   `json:"extension"`
 	Content   []byte   `json:"-"`
 	Warnings  []string `json:"warnings,omitempty"`
+	Policies  []string `json:"policies,omitempty"`
 }
 
 // Service owns converter registration and shared conversion behavior.
@@ -141,7 +143,14 @@ func (s *Service) ConvertBytesFromWithOptions(source, target string, data []byte
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrConvertFailed, err)
 	}
-	return Result{Target: conv.Name(), Filename: "converted." + conv.Name() + conv.DefaultExtension(), Extension: conv.DefaultExtension(), Content: content, Warnings: append(warnings, convertWarnings...)}, nil
+	return Result{
+		Target:    conv.Name(),
+		Filename:  "converted." + conv.Name() + conv.DefaultExtension(),
+		Extension: conv.DefaultExtension(),
+		Content:   content,
+		Warnings:  append(warnings, convertWarnings...),
+		Policies:  clash.ExtractRulePolicies(config),
+	}, nil
 }
 
 // Targets returns all registered targets in stable order.
@@ -223,5 +232,6 @@ func (s *Service) ConvertBytesWithOptions(target string, data []byte, options co
 		Extension: conv.DefaultExtension(),
 		Content:   content,
 		Warnings:  warnings,
+		Policies:  clash.ExtractRulePolicies(config),
 	}, nil
 }

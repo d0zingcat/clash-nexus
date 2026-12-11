@@ -618,3 +618,44 @@ proxy-groups:
 		t.Fatalf("expected SubNode in expanded: %s", expandedData)
 	}
 }
+
+func TestConvertJSONEgernBasePreservesUserKeys(t *testing.T) {
+	ts := httptest.NewServer(NewServer(app.NewService()).Handler())
+	defer ts.Close()
+
+	resp := postJSON(t, ts.URL+"/api/convert", map[string]string{
+		"target":   "egern",
+		"yaml":     testConfig,
+		"baseYaml": "mitm:\n  ca_p12: keepme\nmodules:\n  - url: https://example.com/m.yaml\nproxies:\n  - shadowsocks:\n      name: stale\n",
+	})
+	defer resp.Body.Close()
+	body := readConvertBody(t, resp)
+	if !strings.Contains(body.Content, "keepme") {
+		t.Fatalf("base mitm not preserved: %s", body.Content)
+	}
+	if !strings.Contains(body.Content, "https://example.com/m.yaml") {
+		t.Fatalf("base modules not preserved: %s", body.Content)
+	}
+	if strings.Contains(body.Content, "stale") {
+		t.Fatalf("stale base proxies not replaced: %s", body.Content)
+	}
+	if !strings.Contains(body.Content, "direct-ss") {
+		t.Fatalf("converted proxies missing: %s", body.Content)
+	}
+}
+
+func TestConvertJSONBaseRejectedForNonEgern(t *testing.T) {
+	ts := httptest.NewServer(NewServer(app.NewService()).Handler())
+	defer ts.Close()
+
+	resp := postJSON(t, ts.URL+"/api/convert", map[string]string{
+		"target":   "loon",
+		"yaml":     testConfig,
+		"baseYaml": "mitm:\n  ca_p12: keepme\n",
+	})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want %d; body=%s", resp.StatusCode, http.StatusBadRequest, data)
+	}
+}
