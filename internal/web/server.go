@@ -100,6 +100,7 @@ type convertRequest struct {
 	Policy               string `json:"policy"`
 	QXFinalProxyChain    bool   `json:"qxFinalProxyChain"`
 	ExpandProxyProviders bool   `json:"expandProxyProviders"`
+	UseRemoteProviders   bool   `json:"useRemoteProviders"`
 }
 
 func (s *Server) convertJSON(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +118,15 @@ func (s *Server) convertJSON(w http.ResponseWriter, r *http.Request) {
 		writeAppError(w, err)
 		return
 	}
-	s.writeConversionPart(w, req.Source, req.Target, req.Part, req.Policy, data, optionsFromRequest(req))
+	options := optionsFromRequest(req)
+	if req.UseRemoteProviders {
+		if strings.TrimSpace(req.URL) == "" {
+			writeError(w, http.StatusBadRequest, "bad_request", "useRemoteProviders requires a remote url")
+			return
+		}
+		options.RemoteProviders = buildRemoteProviderOptions(r, req.Source, req.Target, strings.TrimSpace(req.URL), options)
+	}
+	s.writeConversionPart(w, req.Source, req.Target, req.Part, req.Policy, data, options)
 }
 
 func (s *Server) convertFile(w http.ResponseWriter, r *http.Request) {
@@ -248,6 +257,9 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options := optionsFromValues(r.URL.Query())
+	if parseBool(r.URL.Query().Get("use_remote_providers")) {
+		options.RemoteProviders = buildRemoteProviderOptions(r, source, target, rawURL, options)
+	}
 
 	cacheKey := source + "\x00" + target + "\x00" + rawURL + "\x00" + optionsCacheKey(options)
 	if result, ok := s.getCachedSubscription(cacheKey); ok {
@@ -513,7 +525,63 @@ func optionsCacheKey(options converter.Options) string {
 	if options.ExpandProxyProviders {
 		expand = "1"
 	}
-	return "qx_final_proxy_chain=" + qx + "&expand_proxy_providers=" + expand
+	remote := "0"
+	if options.RemoteProviders.Enabled {
+		remote = "1&nodes=" + options.RemoteProviders.NodesURL
+	}
+	return "qx_final_proxy_chain=" + qx + "&expand_proxy_providers=" + expand + "&use_remote_providers=" + remote
+}
+
+func requestOrigin(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		if idx := strings.Index(proto, ","); idx != -1 {
+			proto = strings.TrimSpace(proto[:idx])
+		}
+		scheme = proto
+	}
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		host = "127.0.0.1:8080"
+	}
+	return scheme + "://" + host
+}
+
+func buildRemoteProviderOptions(r *http.Request, source, target, rawURL string, options converter.Options) converter.RemoteProviderOptions {
+	origin := requestOrigin(r)
+	buildURL := func(path, policy string) string {
+		u, _ := url.Parse(origin + path)
+		q := u.Query()
+		q.Set("target", strings.TrimSpace(target))
+		if s := strings.TrimSpace(source); s != "" {
+			q.Set("source", s)
+		}
+		q.Set("url", rawURL)
+		if strings.EqualFold(strings.TrimSpace(target), "qx") && options.QXFinalProxyChain {
+			q.Set("qx_final_proxy_chain", "1")
+		}
+		if options.ExpandProxyProviders {
+			q.Set("expand_proxy_providers", "1")
+		}
+		if policy != "" {
+			q.Set("policy", policy)
+		}
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	return converter.RemoteProviderOptions{
+		Enabled:  true,
+		NodesURL: buildURL("/api/subscribe/nodes", ""),
+		RuleURLForPolicy: func(policy string) string {
+			return buildURL("/api/subscribe/rules", policy)
+		},
+	}
 }
 
 func parseBool(raw string) bool {

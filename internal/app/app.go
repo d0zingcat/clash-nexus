@@ -133,6 +133,11 @@ func (s *Service) ConvertBytesFromWithOptions(source, target string, data []byte
 	if !ok {
 		return Result{}, fmt.Errorf("%w: %s", ErrUnknownTarget, target)
 	}
+	policies := clash.ExtractRulePolicies(config)
+	if options.RemoteProviders.Enabled {
+		rewriteWarnings := clash.RewriteToRemoteProviders(config, target, options.RemoteProviders)
+		warnings = append(warnings, rewriteWarnings...)
+	}
 	var content []byte
 	var convertWarnings []string
 	if optConv, ok := conv.(converter.OptionConverter); ok {
@@ -149,7 +154,7 @@ func (s *Service) ConvertBytesFromWithOptions(source, target string, data []byte
 		Extension: conv.DefaultExtension(),
 		Content:   content,
 		Warnings:  append(warnings, convertWarnings...),
-		Policies:  clash.ExtractRulePolicies(config),
+		Policies:  policies,
 	}, nil
 }
 
@@ -205,21 +210,31 @@ func (s *Service) ConvertBytesWithOptions(target string, data []byte, options co
 		config = map[string]interface{}{}
 	}
 
+	policies := clash.ExtractRulePolicies(config)
+
 	var rootNode yaml.Node
 	_ = yaml.Unmarshal(data, &rootNode)
+	rootPtr := &rootNode
 
-	expandWarnings, err := s.expandProxyProviders(target, config, &rootNode, options)
-	if err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrConvertFailed, err)
+	if options.RemoteProviders.Enabled {
+		rewriteWarnings := clash.RewriteToRemoteProviders(config, target, options.RemoteProviders)
+		warnings = append(warnings, rewriteWarnings...)
+		rootPtr = nil
+	} else {
+		expandWarnings, err := s.expandProxyProviders(target, config, rootPtr, options)
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %v", ErrConvertFailed, err)
+		}
+		warnings = append(warnings, expandWarnings...)
 	}
-	warnings = append(warnings, expandWarnings...)
 
 	var content []byte
 	var convertWarnings []string
+	var err error
 	if optConv, ok := conv.(converter.OptionConverter); ok {
-		content, convertWarnings, err = optConv.ConvertWithOptions(config, &rootNode, options)
+		content, convertWarnings, err = optConv.ConvertWithOptions(config, rootPtr, options)
 	} else {
-		content, convertWarnings, err = conv.Convert(config, &rootNode)
+		content, convertWarnings, err = conv.Convert(config, rootPtr)
 	}
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrConvertFailed, err)
@@ -232,6 +247,6 @@ func (s *Service) ConvertBytesWithOptions(target string, data []byte, options co
 		Extension: conv.DefaultExtension(),
 		Content:   content,
 		Warnings:  warnings,
-		Policies:  clash.ExtractRulePolicies(config),
+		Policies:  policies,
 	}, nil
 }

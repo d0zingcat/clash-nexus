@@ -48,6 +48,7 @@ function App() {
   const [loading, setLoading] = React.useState(false)
   const [qxFinalProxyChain, setQXFinalProxyChain] = React.useState(false)
   const [expandProxyProviders, setExpandProxyProviders] = React.useState(false)
+  const [useRemoteProviders, setUseRemoteProviders] = React.useState(false)
   const [baseYaml, setBaseYaml] = React.useState("")
   const [subURLs, setSubURLs] = React.useState("")
   const [subType, setSubType] = React.useState<string>("url-test")
@@ -98,8 +99,11 @@ function App() {
     if (expandProxyProviders) {
       link.searchParams.set("expand_proxy_providers", "1")
     }
+    if (useRemoteProviders) {
+      link.searchParams.set("use_remote_providers", "1")
+    }
     return link.toString()
-  }, [expandProxyProviders, mode, qxFinalProxyChain, source, subType, subscriptionURLs, target, url])
+  }, [expandProxyProviders, mode, qxFinalProxyChain, source, subType, subscriptionURLs, target, url, useRemoteProviders])
 
   const buildRemotePartLink = React.useCallback(
     (path: string, extra?: Record<string, string>) => {
@@ -198,6 +202,7 @@ function App() {
             policy: part === "rules" && selectedPolicy.trim() ? selectedPolicy.trim() : undefined,
             qxFinalProxyChain: target === "qx" && qxFinalProxyChain,
             expandProxyProviders: expandProxyProviders,
+            useRemoteProviders: mode === "url" && part === "full" && useRemoteProviders,
             baseYaml: part === "full" && target === "egern" && baseYaml.trim() ? baseYaml : undefined,
           }),
         })
@@ -298,6 +303,20 @@ function App() {
                   <span className="grid gap-1">
                     <span className="font-medium">Final 走 Proxy Chain</span>
                     <span className="text-muted-foreground">为 QuanX final 规则追加 via-interface=%TUN%。</span>
+                  </span>
+                </label>
+              )}
+              {mode === "url" && part === "full" && target !== "" && (
+                <label className="flex items-start gap-3 rounded-md border bg-muted/25 p-3 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 accent-primary"
+                    checked={useRemoteProviders}
+                    onChange={(event) => setUseRemoteProviders(event.target.checked)}
+                  />
+                  <span className="grid gap-1">
+                    <span className="font-medium">使用远程订阅引用（Proxy / Rule Provider）</span>
+                    <span className="text-muted-foreground">将节点与规则替换为本站生成的节点订阅和按策略拆分的规则集链接，由客户端通过原生 Provider 拉取更新，而不是全部内联写死在配置里。</span>
                   </span>
                 </label>
               )}

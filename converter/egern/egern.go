@@ -1170,6 +1170,10 @@ func buildEgernRules(
 	for rpName, rpCfgRaw := range ruleProviders {
 		if rpCfg, ok := rpCfgRaw.(map[string]interface{}); ok {
 			rawURL := clash.MapGetStr(rpCfg, "url", "")
+			if clash.MapGetBool(rpCfg, "egern-native", false) && rawURL != "" {
+				providerURLs[rpName] = rawURL
+				continue
+			}
 			egernURL, ok := convertRuleProviderURL(rawURL)
 			if !ok {
 				addWarning(warnings, "skipping rule-provider %q: Egern conversion only supports blackmatrix7 Surge rule sets (got %s)", rpName, rawURL)
