@@ -40,7 +40,8 @@ func RewriteToRemoteProviders(config map[string]interface{}, target string, opts
 
 func rewriteProxiesToProvider(config map[string]interface{}, nodesURL string) {
 	proxies := ToMapSlice(config["proxies"])
-	if len(proxies) == 0 {
+	existingProviders := MapGetMap(config, "proxy-providers")
+	if len(proxies) == 0 && len(existingProviders) == 0 {
 		return
 	}
 
@@ -50,20 +51,16 @@ func rewriteProxiesToProvider(config map[string]interface{}, nodesURL string) {
 			inlineNames[name] = true
 		}
 	}
-	if len(inlineNames) == 0 {
-		return
-	}
 
-	providers := MapGetMap(config, "proxy-providers")
-	if providers == nil {
-		providers = map[string]interface{}{}
+	// Replace all existing proxy-providers with the single clash-nexus nodes provider
+	// so original raw subscription URLs do not leak alongside the converted link.
+	config["proxy-providers"] = map[string]interface{}{
+		remoteNodesProviderName: map[string]interface{}{
+			"type":     "http",
+			"url":      nodesURL,
+			"interval": remoteProviderInterval,
+		},
 	}
-	providers[remoteNodesProviderName] = map[string]interface{}{
-		"type":     "http",
-		"url":      nodesURL,
-		"interval": remoteProviderInterval,
-	}
-	config["proxy-providers"] = providers
 	delete(config, "proxies")
 
 	groups := ToMapSlice(config["proxy-groups"])
@@ -82,28 +79,14 @@ func rewriteProxiesToProvider(config map[string]interface{}, nodesURL string) {
 			}
 			kept = append(kept, member)
 		}
-		if referencedInline {
+		hadUse := len(ToStringSlice(g["use"])) > 0
+		if referencedInline || hadUse {
 			if len(kept) > 0 {
 				g["proxies"] = kept
 			} else {
 				delete(g, "proxies")
 			}
-			uses := ToStringSlice(g["use"])
-			hasProvider := false
-			for _, u := range uses {
-				if u == remoteNodesProviderName {
-					hasProvider = true
-					break
-				}
-			}
-			if !hasProvider {
-				uses = append(uses, remoteNodesProviderName)
-			}
-			rawUses := make([]interface{}, len(uses))
-			for i, u := range uses {
-				rawUses[i] = u
-			}
-			g["use"] = rawUses
+			g["use"] = []interface{}{remoteNodesProviderName}
 		}
 		updatedGroups = append(updatedGroups, g)
 	}
@@ -125,10 +108,7 @@ func rewriteRulesToProviders(config map[string]interface{}, target string, ruleU
 		}
 	}
 
-	ruleProviders := MapGetMap(config, "rule-providers")
-	if ruleProviders == nil {
-		ruleProviders = map[string]interface{}{}
-	}
+	ruleProviders := map[string]interface{}{}
 
 	newRules := make([]interface{}, 0, len(policies)+len(finalRules))
 	for i, policy := range policies {

@@ -566,7 +566,7 @@ func buildRemoteProviderOptions(r *http.Request, source, target, rawURL string, 
 		if strings.EqualFold(strings.TrimSpace(target), "qx") && options.QXFinalProxyChain {
 			q.Set("qx_final_proxy_chain", "1")
 		}
-		if options.ExpandProxyProviders {
+		if options.ExpandProxyProviders || path == "/api/subscribe/nodes" {
 			q.Set("expand_proxy_providers", "1")
 		}
 		if policy != "" {

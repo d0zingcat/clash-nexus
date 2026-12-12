@@ -157,3 +157,51 @@ func TestSubscribeUseRemoteProviders(t *testing.T) {
 		})
 	}
 }
+
+func TestSubscribeUseRemoteProvidersReplacesExistingProviders(t *testing.T) {
+	const yamlWithProviders = `
+proxy-providers:
+  airport-a:
+    type: http
+    url: https://airport.example.com/raw-sub
+    interval: 3600
+proxies:
+  - name: HK-01
+    type: ss
+    server: hk.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - HK-01
+    use:
+      - airport-a
+rules:
+  - DOMAIN-SUFFIX,google.com,PROXY
+  - MATCH,DIRECT
+`
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(yamlWithProviders))
+	}))
+	defer remote.Close()
+
+	srv := NewServer(app.NewService())
+	handler := srv.Handler()
+
+	reqURL := "http://nexus.local/api/subscribe?target=egern&source=clash&use_remote_providers=1&url=" + url.QueryEscape(remote.URL)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqURL, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "airport.example.com") {
+		t.Fatalf("expected original proxy-provider URL to be replaced, got:\n%s", body)
+	}
+	if !strings.Contains(body, "expand_proxy_providers=1") {
+		t.Fatalf("expected nodes URL to include expand_proxy_providers=1, got:\n%s", body)
+	}
+}
