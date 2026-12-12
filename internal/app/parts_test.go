@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"clash-nexus/converter"
+	"clash-nexus/converter/clash"
 )
 
 const samplePartsClashYAML = `
@@ -162,5 +163,71 @@ func TestConvertRulesAllTargets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestParseRuleCompoundLogicalRule(t *testing.T) {
+	raw := "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
+	parsed, ok := clash.ParseRule(raw)
+	if !ok {
+		t.Fatalf("expected compound rule to parse")
+	}
+	if parsed.Type != "AND" || parsed.Value != "((NETWORK,UDP),(DST-PORT,443))" || parsed.Policy != "REJECT" {
+		t.Fatalf("unexpected parsed rule: %+v", parsed)
+	}
+	without, ok := parsed.WithoutPolicy()
+	if !ok || without != "AND,((NETWORK,UDP),(DST-PORT,443))" {
+		t.Fatalf("unexpected WithoutPolicy result: %q (%v)", without, ok)
+	}
+}
+
+func TestSingboxUseRemoteProvidersRuleSets(t *testing.T) {
+	src := `
+proxies:
+  - name: HK-01
+    type: ss
+    server: hk.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - HK-01
+rule-providers:
+  legacy:
+    type: http
+    behavior: classical
+    url: https://upstream.example.com/legacy.yaml
+rules:
+  - DOMAIN-SUFFIX,google.com,PROXY
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+  - MATCH,DIRECT
+`
+	res, err := NewService().ConvertBytesFromWithOptions("clash", "singbox", []byte(src), converter.Options{
+		RemoteProviders: converter.RemoteProviderOptions{
+			Enabled:  true,
+			NodesURL: "https://cn.example.com/api/subscribe/nodes?target=singbox&url=src",
+			RuleURLForPolicy: func(policy string) string {
+				return "https://cn.example.com/api/subscribe/rules?target=singbox&policy=" + policy
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConvertBytesWithOptions failed: %v", err)
+	}
+	body := string(res.Content)
+	if strings.Contains(body, "upstream.example.com") {
+		t.Fatalf("expected legacy rule-provider URL to be replaced:\n%s", body)
+	}
+	if !strings.Contains(body, "https://cn.example.com/api/subscribe/rules?target=singbox&policy=PROXY") {
+		t.Fatalf("expected singbox remote rule_set for PROXY:\n%s", body)
+	}
+	if !strings.Contains(body, "https://cn.example.com/api/subscribe/rules?target=singbox&policy=REJECT") {
+		t.Fatalf("expected singbox remote rule_set for REJECT:\n%s", body)
+	}
+	if strings.Contains(body, "policy=UDP") {
+		t.Fatalf("compound rule policy was misparsed:\n%s", body)
 	}
 }

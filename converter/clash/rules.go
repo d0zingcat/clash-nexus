@@ -21,7 +21,7 @@ func ParseRule(raw string) (ParsedRule, bool) {
 	if line == "" || strings.HasPrefix(line, "#") {
 		return ParsedRule{}, false
 	}
-	parts := strings.Split(line, ",")
+	parts := splitRuleFields(line)
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
 	}
@@ -52,6 +52,31 @@ func ParseRule(raw string) (ParsedRule, bool) {
 		Policy:  parts[2],
 		Options: opts,
 	}, true
+}
+
+// splitRuleFields splits a Clash rule line on top-level commas, preserving
+// nested parentheses used by logical rules such as AND/OR/NOT.
+func splitRuleFields(line string) []string {
+	var fields []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				fields = append(fields, line[start:i])
+				start = i + 1
+			}
+		}
+	}
+	fields = append(fields, line[start:])
+	return fields
 }
 
 // WithoutPolicy formats the rule as a classical rule-set entry (without policy).

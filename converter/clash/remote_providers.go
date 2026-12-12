@@ -122,6 +122,9 @@ func rewriteRulesToProviders(config map[string]interface{}, target string, ruleU
 		if strings.EqualFold(target, "egern") {
 			entry["egern-native"] = true
 		}
+		if strings.EqualFold(target, "singbox") {
+			entry["format"] = "source"
+		}
 		ruleProviders[providerName] = entry
 		newRules = append(newRules, fmt.Sprintf("RULE-SET,%s,%s", providerName, policy))
 	}
