@@ -509,6 +509,16 @@ func (b *builder) collectRuleProviders() {
 	order := clash.OrderedKeysFromNode(b.root, "rule-providers")
 	if len(order) == 0 {
 		order = sortedKeys(providers)
+	} else {
+		seen := make(map[string]bool, len(order))
+		for _, k := range order {
+			seen[k] = true
+		}
+		for _, k := range sortedKeys(providers) {
+			if !seen[k] {
+				order = append(order, k)
+			}
+		}
 	}
 	for _, name := range order {
 		raw, exists := providers[name]
