@@ -31,7 +31,7 @@ func extractQXSection(conf, sectionHeader string) []string {
 
 // ConvertNodes exports only the QX server lines (suitable for QX [server_remote]).
 func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node, options converter.Options) ([]byte, string, []string, error) {
-	full, warnings := convert(config, root, options)
+	full, warnings := convert(config, root, options, nil)
 	lines := extractQXSection(full, "[server_local]")
 	content := strings.Join(lines, "\n")
 	if content != "" {
@@ -45,7 +45,7 @@ func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node,
 // When policy is non-empty, it outputs a QX [filter_remote] list for that policy (with policy stripped).
 func (c *Converter) ConvertRules(config map[string]interface{}, root *yaml.Node, policy string, options converter.Options) ([]byte, string, []string, error) {
 	if policy == "" {
-		full, warnings := convert(config, root, options)
+		full, warnings := convert(config, root, options, c.Fetcher)
 		lines := extractQXSection(full, "[filter_local]")
 		content := strings.Join(lines, "\n")
 		if content != "" {
@@ -55,7 +55,7 @@ func (c *Converter) ConvertRules(config map[string]interface{}, root *yaml.Node,
 	}
 
 	filtered := clash.CloneWithRules(config, clash.FilterRulesByPolicy(config, policy))
-	full, warnings := convert(filtered, root, options)
+	full, warnings := convert(filtered, root, options, c.Fetcher)
 	rawLines := extractQXSection(full, "[filter_local]")
 	out := make([]string, 0, len(rawLines))
 	for _, line := range rawLines {

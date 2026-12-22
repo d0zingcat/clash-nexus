@@ -11,9 +11,9 @@ import (
 )
 
 // ConvertNodes exports only the Egern proxies list in Egern proxy-subscription YAML format.
-func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node, _ converter.Options) ([]byte, string, []string, error) {
+func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node, options converter.Options) ([]byte, string, []string, error) {
 	warnings := []string{}
-	full := buildEgernConfig(config, root, &warnings)
+	full := buildEgernConfig(config, root, nil, options.BasePath, &warnings)
 	proxies, ok := full["proxies"]
 	if !ok || proxies == nil {
 		proxies = []interface{}{}
@@ -29,10 +29,10 @@ func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node,
 // When policy is empty, it outputs the combined Egern `rules:` YAML.
 // When policy is non-empty, it outputs an Egern native rule-set YAML
 // (domain_set, domain_suffix_set, domain_keyword_set, ip_cidr_set, etc.).
-func (c *Converter) ConvertRules(config map[string]interface{}, root *yaml.Node, policy string, _ converter.Options) ([]byte, string, []string, error) {
+func (c *Converter) ConvertRules(config map[string]interface{}, root *yaml.Node, policy string, options converter.Options) ([]byte, string, []string, error) {
 	warnings := []string{}
 	if policy == "" {
-		full := buildEgernConfig(config, root, &warnings)
+		full := buildEgernConfig(config, root, c.Fetcher, options.BasePath, &warnings)
 		rules, ok := full["rules"]
 		if !ok || rules == nil {
 			rules = []interface{}{}

@@ -19,10 +19,18 @@ import (
 )
 
 // Converter converts Clash YAML to Quantumult X .conf format.
-type Converter struct{}
+type Converter struct {
+	Fetcher clash.ProviderFetcher
+}
 
 // New returns a new QX Converter.
 func New() *Converter { return &Converter{} }
+
+// NewWithFetcher returns a QX Converter that checks remote rule-providers
+// and falls back to inlining unavailable providers.
+func NewWithFetcher(fetcher clash.ProviderFetcher) *Converter {
+	return &Converter{Fetcher: fetcher}
+}
 
 // Name returns the short identifier for this converter.
 func (c *Converter) Name() string { return "qx" }
@@ -37,7 +45,7 @@ func (c *Converter) Convert(config map[string]interface{}, root *yaml.Node) ([]b
 
 // ConvertWithOptions transforms a Clash config map using target-specific options.
 func (c *Converter) ConvertWithOptions(config map[string]interface{}, root *yaml.Node, options converter.Options) ([]byte, []string, error) {
-	result, warnings := convert(config, root, options)
+	result, warnings := convert(config, root, options, c.Fetcher)
 	return []byte(result), warnings, nil
 }
 
@@ -1130,7 +1138,7 @@ func convertFilters(
 // Top-level assembler
 // ---------------------------------------------------------------------------
 
-func convert(config map[string]interface{}, root *yaml.Node, options converter.Options) (string, []string) {
+func convert(config map[string]interface{}, root *yaml.Node, options converter.Options, fetcher clash.ProviderFetcher) (string, []string) {
 	var allWarnings []string
 	sections := []string{}
 
@@ -1165,6 +1173,29 @@ func convert(config map[string]interface{}, root *yaml.Node, options converter.O
 	if ruleProvidersMap == nil {
 		ruleProvidersMap = map[string]interface{}{}
 	}
+	var inlineWarnings []string
+	rules, _, inlineWarnings = clash.InlineUnavailableRuleProviders(
+		context.Background(),
+		rules,
+		ruleProvidersMap,
+		fetcher,
+		options.BasePath,
+		func(cfg map[string]interface{}, rawURL string) (string, bool) {
+			if rawURL == "" {
+				return "", false
+			}
+			converted := convertRuleProviderURL(rawURL)
+			if converted != rawURL {
+				return converted, true
+			}
+			lower := strings.ToLower(rawURL)
+			if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
+				return "", false
+			}
+			return rawURL, true
+		},
+	)
+	allWarnings = append(allWarnings, inlineWarnings...)
 
 	filterLocalText, filterRemoteText, filterWarnings := convertFilters(rules, ruleProvidersMap, proxies, chainAffectingPolicies, options.QXFinalProxyChain)
 	allWarnings = append(allWarnings, filterWarnings...)

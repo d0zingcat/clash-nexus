@@ -54,27 +54,36 @@ type Service struct {
 
 // NewService returns a service with all built-in converters registered.
 func NewService() *Service {
-	return NewServiceWithFetcher(nil)
+	return NewServiceWithFetcher(clash.NewDefaultFetcher(nil, ""))
 }
 
 // NewServiceWithFetcher returns a service with a custom fetcher used whenever
-// proxy-providers are fetched (expansion or the clash target).
+// proxy-providers or rule-providers are fetched.
 func NewServiceWithFetcher(fetcher clash.ProviderFetcher) *Service {
 	return &Service{fetcher: fetcher, registry: map[string]converter.Converter{
-		"loon":    loon.New(),
+		"loon":    loon.NewWithFetcher(fetcher),
 		"clash":   clashoutput.NewWithFetcher(fetcher),
-		"egern":   egern.New(),
-		"qx":      qx.New(),
+		"egern":   egern.NewWithFetcher(fetcher),
+		"qx":      qx.NewWithFetcher(fetcher),
 		"singbox": singbox.NewWithFetcher(fetcher),
 		"stash":   stash.New(),
 	}}
 }
 
-// SetClashFetcher updates the fetcher used for provider expansion, the clash
-// converter and the sing-box converter.
+// SetClashFetcher updates the fetcher used for provider expansion and all
+// converters that fetch remote providers.
 func (s *Service) SetClashFetcher(fetcher clash.ProviderFetcher) {
 	s.fetcher = fetcher
+	if conv, ok := s.registry["loon"].(*loon.Converter); ok {
+		conv.Fetcher = fetcher
+	}
 	if conv, ok := s.registry["clash"].(*clashoutput.Converter); ok {
+		conv.Fetcher = fetcher
+	}
+	if conv, ok := s.registry["egern"].(*egern.Converter); ok {
+		conv.Fetcher = fetcher
+	}
+	if conv, ok := s.registry["qx"].(*qx.Converter); ok {
 		conv.Fetcher = fetcher
 	}
 	if conv, ok := s.registry["singbox"].(*singbox.Converter); ok {
