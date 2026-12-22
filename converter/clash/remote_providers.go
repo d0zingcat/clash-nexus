@@ -114,10 +114,11 @@ func rewriteRulesToProviders(config map[string]interface{}, target string, ruleU
 	for i, policy := range policies {
 		providerName := fmt.Sprintf("clash-nexus-rules-%02d", i+1)
 		entry := map[string]interface{}{
-			"type":     "http",
-			"behavior": "classical",
-			"url":      ruleURLForPolicy(policy),
-			"interval": remoteProviderInterval,
+			"type":                "http",
+			"behavior":            "classical",
+			"url":                 ruleURLForPolicy(policy),
+			"interval":            remoteProviderInterval,
+			"clash-nexus-managed": true,
 		}
 		if strings.EqualFold(target, "egern") {
 			entry["egern-native"] = true

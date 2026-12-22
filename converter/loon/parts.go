@@ -30,8 +30,8 @@ func extractLoonSection(conf, sectionHeader string) []string {
 }
 
 // ConvertNodes exports only the Loon proxy lines (suitable for Loon [Remote Proxy]).
-func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node, _ converter.Options) ([]byte, string, []string, error) {
-	full, warnings := convert(config, root)
+func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node, options converter.Options) ([]byte, string, []string, error) {
+	full, warnings := convert(config, root, nil, options.BasePath)
 	lines := extractLoonSection(full, "[Proxy]")
 	content := strings.Join(lines, "\n")
 	if content != "" {
@@ -43,9 +43,9 @@ func (c *Converter) ConvertNodes(config map[string]interface{}, root *yaml.Node,
 // ConvertRules exports Loon rules.
 // When policy is empty, it outputs all [Rule] lines (with policy).
 // When policy is non-empty, it outputs a Loon [Remote Rule] list for that policy (with policy stripped).
-func (c *Converter) ConvertRules(config map[string]interface{}, root *yaml.Node, policy string, _ converter.Options) ([]byte, string, []string, error) {
+func (c *Converter) ConvertRules(config map[string]interface{}, root *yaml.Node, policy string, options converter.Options) ([]byte, string, []string, error) {
 	if policy == "" {
-		full, warnings := convert(config, root)
+		full, warnings := convert(config, root, c.Fetcher, options.BasePath)
 		lines := extractLoonSection(full, "[Rule]")
 		content := strings.Join(lines, "\n")
 		if content != "" {
@@ -55,7 +55,7 @@ func (c *Converter) ConvertRules(config map[string]interface{}, root *yaml.Node,
 	}
 
 	filtered := clash.CloneWithRules(config, clash.FilterRulesByPolicy(config, policy))
-	full, warnings := convert(filtered, root)
+	full, warnings := convert(filtered, root, c.Fetcher, options.BasePath)
 	rawLines := extractLoonSection(full, "[Rule]")
 	out := make([]string, 0, len(rawLines))
 	for _, line := range rawLines {

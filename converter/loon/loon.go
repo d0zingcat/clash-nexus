@@ -2,6 +2,7 @@
 package loon
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -19,10 +20,18 @@ import (
 )
 
 // Converter converts Clash YAML to Loon .conf format.
-type Converter struct{}
+type Converter struct {
+	Fetcher clash.ProviderFetcher
+}
 
 // New returns a new Loon Converter.
 func New() *Converter { return &Converter{} }
+
+// NewWithFetcher returns a Loon Converter that checks remote rule-providers
+// and falls back to inlining unavailable providers.
+func NewWithFetcher(fetcher clash.ProviderFetcher) *Converter {
+	return &Converter{Fetcher: fetcher}
+}
 
 // Name returns the short identifier for this converter.
 func (c *Converter) Name() string { return "loon" }
@@ -32,7 +41,12 @@ func (c *Converter) DefaultExtension() string { return ".conf" }
 
 // Convert transforms a Clash config map into a Loon .conf byte slice.
 func (c *Converter) Convert(config map[string]interface{}, root *yaml.Node) ([]byte, []string, error) {
-	result, warnings := convert(config, root)
+	return c.ConvertWithOptions(config, root, converter.Options{})
+}
+
+// ConvertWithOptions transforms a Clash config map using target-specific options.
+func (c *Converter) ConvertWithOptions(config map[string]interface{}, root *yaml.Node, options converter.Options) ([]byte, []string, error) {
+	result, warnings := convert(config, root, c.Fetcher, options.BasePath)
 	return []byte(result), warnings, nil
 }
 
@@ -1316,7 +1330,7 @@ func firstLoonHostServer(servers []string) (string, bool) {
 // Main assembly
 // ---------------------------------------------------------------------------
 
-func convert(config map[string]interface{}, root *yaml.Node) (string, []string) {
+func convert(config map[string]interface{}, root *yaml.Node, fetcher clash.ProviderFetcher, basePath string) (string, []string) {
 	sections := []string{}
 	var warnings []string
 
@@ -1359,6 +1373,29 @@ func convert(config map[string]interface{}, root *yaml.Node) (string, []string) 
 	if len(ruleProviderOrder) == 0 {
 		ruleProviderOrder, _ = clash.ToOrderedMap(config["rule-providers"])
 	}
+	var inlineWarnings []string
+	rules, _, inlineWarnings = clash.InlineUnavailableRuleProviders(
+		context.Background(),
+		rules,
+		ruleProvidersMap,
+		fetcher,
+		basePath,
+		func(cfg map[string]interface{}, rawURL string) (string, bool) {
+			if rawURL == "" {
+				return "", false
+			}
+			converted := convertRuleProviderURL(rawURL)
+			if converted != rawURL {
+				return converted, true
+			}
+			lower := strings.ToLower(rawURL)
+			if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
+				return "", false
+			}
+			return rawURL, true
+		},
+	)
+	warnings = append(warnings, inlineWarnings...)
 	ruleText, remoteRuleText := convertRulesAndRemoteRules(rules, ruleProvidersMap, ruleProviderOrder)
 	sections = append(sections, ruleText)
 	sections = append(sections, remoteRuleText)

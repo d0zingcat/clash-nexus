@@ -157,11 +157,8 @@ func TestConvertJSONReturnsWarnings(t *testing.T) {
 	resp := postJSON(t, ts.URL+"/api/convert", map[string]string{
 		"target": "egern",
 		"yaml": `
-rule-providers:
-  Tencent:
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Tencent.yaml
 rules:
-  - RULE-SET,Tencent,DIRECT
+  - SRC-PORT,1234,REJECT
   - MATCH,Proxy
 `,
 	})
@@ -178,11 +175,8 @@ rules:
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if len(body.Warnings) != 1 || !strings.Contains(body.Warnings[0], "blackmatrix7") {
-		t.Fatalf("warnings = %#v, want blackmatrix7 warning", body.Warnings)
-	}
-	if strings.Contains(body.Content, "ACL4SSR") {
-		t.Fatalf("content still contains skipped ACL4SSR rule-set: %s", body.Content)
+	if len(body.Warnings) != 1 || !strings.Contains(body.Warnings[0], "SRC-PORT") {
+		t.Fatalf("warnings = %#v, want SRC-PORT warning", body.Warnings)
 	}
 }
 

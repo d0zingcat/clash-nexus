@@ -2,6 +2,7 @@
 package egern
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,10 +14,18 @@ import (
 )
 
 // Converter converts Clash YAML to Egern YAML format.
-type Converter struct{}
+type Converter struct {
+	Fetcher clash.ProviderFetcher
+}
 
 // New returns a new Egern Converter.
 func New() *Converter { return &Converter{} }
+
+// NewWithFetcher returns an Egern Converter that checks remote rule-providers
+// and falls back to inlining unavailable providers.
+func NewWithFetcher(fetcher clash.ProviderFetcher) *Converter {
+	return &Converter{Fetcher: fetcher}
+}
 
 // Name returns the short identifier for this converter.
 func (c *Converter) Name() string { return "egern" }
@@ -26,10 +35,7 @@ func (c *Converter) DefaultExtension() string { return ".yaml" }
 
 // Convert transforms a Clash config map into an Egern YAML byte slice.
 func (c *Converter) Convert(config map[string]interface{}, root *yaml.Node) ([]byte, []string, error) {
-	warnings := []string{}
-	out := buildEgernConfig(config, root, &warnings)
-	content, err := converter.Marshal(out)
-	return content, warnings, err
+	return c.ConvertWithOptions(config, root, converter.Options{})
 }
 
 // ConvertWithOptions behaves like Convert, but when options.EgernBase holds
@@ -38,7 +44,7 @@ func (c *Converter) Convert(config map[string]interface{}, root *yaml.Node) ([]b
 // (mitm, modules, rewrites, local device settings, ...) is preserved.
 func (c *Converter) ConvertWithOptions(config map[string]interface{}, root *yaml.Node, options converter.Options) ([]byte, []string, error) {
 	warnings := []string{}
-	out := buildEgernConfig(config, root, &warnings)
+	out := buildEgernConfig(config, root, c.Fetcher, options.BasePath, &warnings)
 	if len(strings.TrimSpace(string(options.EgernBase))) > 0 {
 		merged, warn, err := mergeEgernWithBase(out, options.EgernBase)
 		if err != nil {
@@ -108,7 +114,7 @@ func mergeEgernWithBase(generated map[string]interface{}, baseData []byte) (map[
 // Top-level config assembly
 // ---------------------------------------------------------------------------
 
-func buildEgernConfig(config map[string]interface{}, root *yaml.Node, warnings *[]string) map[string]interface{} {
+func buildEgernConfig(config map[string]interface{}, root *yaml.Node, fetcher clash.ProviderFetcher, basePath string, warnings *[]string) map[string]interface{} {
 	out := map[string]interface{}{}
 
 	// IPv6
@@ -205,7 +211,23 @@ func buildEgernConfig(config map[string]interface{}, root *yaml.Node, warnings *
 	if len(ruleProviderOrder) == 0 {
 		ruleProviderOrder, _ = clash.ToOrderedMap(config["rule-providers"])
 	}
-	if egernRules := buildEgernRules(rules, ruleProvidersMap, ruleProviderOrder, warnings); len(egernRules) > 0 {
+	var inlineWarnings []string
+	var inlinedProviders map[string]bool
+	rules, inlinedProviders, inlineWarnings = clash.InlineUnavailableRuleProviders(
+		context.Background(),
+		rules,
+		ruleProvidersMap,
+		fetcher,
+		basePath,
+		func(cfg map[string]interface{}, rawURL string) (string, bool) {
+			if clash.MapGetBool(cfg, "egern-native", false) && rawURL != "" {
+				return rawURL, true
+			}
+			return convertRuleProviderURL(rawURL)
+		},
+	)
+	*warnings = append(*warnings, inlineWarnings...)
+	if egernRules := buildEgernRules(rules, ruleProvidersMap, ruleProviderOrder, inlinedProviders, warnings); len(egernRules) > 0 {
 		out["rules"] = egernRules
 	}
 
@@ -1162,12 +1184,16 @@ func buildEgernRules(
 	rules []interface{},
 	ruleProviders map[string]interface{},
 	ruleProviderOrder []string,
+	inlinedProviders map[string]bool,
 	warnings *[]string,
 ) []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(rules))
 
 	providerURLs := map[string]string{}
 	for rpName, rpCfgRaw := range ruleProviders {
+		if inlinedProviders[rpName] {
+			continue
+		}
 		if rpCfg, ok := rpCfgRaw.(map[string]interface{}); ok {
 			rawURL := clash.MapGetStr(rpCfg, "url", "")
 			if clash.MapGetBool(rpCfg, "egern-native", false) && rawURL != "" {
